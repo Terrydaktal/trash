@@ -19,6 +19,7 @@
   set lookups without changing confirmation counts or selection order.
 - Line-buffered largest-entry previews with explicit error-checked flushing, skipped
   unused ancestry inspection for explicit cleanup, and expanded CLI flags lazily.
+- Added compiler/dependency-keyed Cargo caching to CI without skipping validation.
 - Added regressions for reusable buffers, large legacy metadata, complete JSON
   validation, immediate manifest writes, byte/count batching, non-UTF-8 selection
   names, symlink locations, per-candidate hard-link resets and preview flush failures.

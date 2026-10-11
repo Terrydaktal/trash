@@ -100,6 +100,9 @@ Audit hard-link accounting remains global. Selection previews are line-buffered 
 flushed before confirmation or deletion. The CLI expands combined flags lazily and
 borrows raw arguments during parsing without changing their recorded representation.
 
+CI caches Cargo dependencies and build outputs using the Rust compiler identity and
+dependency/workflow hashes; formatting, linting and all tests still run on cache hits.
+
 ## Concurrency
 
 `trash --audit` resolves a root, reads application prefixes and optional execution
