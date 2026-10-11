@@ -12,6 +12,18 @@ pub fn requests_audit(arguments: &[OsString]) -> bool {
         .any(|argument| argument.as_bytes() == b"--audit")
 }
 
+pub fn requests_cleanup(arguments: &[OsString]) -> bool {
+    arguments
+        .iter()
+        .take_while(|argument| argument.as_bytes() != b"--")
+        .any(|argument| {
+            matches!(
+                argument.as_bytes(),
+                b"--clean" | b"--clean-app" | b"--clean-unaffiliated"
+            ) || argument.as_bytes().starts_with(b"--clean-app=")
+        })
+}
+
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum InteractiveMode {
     Never,
@@ -26,6 +38,7 @@ pub struct Cli {
     pub interactive: InteractiveMode,
     pub verbose: bool,
     pub clean: bool,
+    pub clean_unaffiliated: bool,
     pub clean_apps: Vec<String>,
     pub show_help: bool,
     pub show_version: bool,
@@ -41,6 +54,7 @@ impl Cli {
             interactive: InteractiveMode::Never,
             verbose: false,
             clean: false,
+            clean_unaffiliated: false,
             clean_apps: Vec::new(),
             show_help: false,
             show_version: false,
@@ -50,6 +64,7 @@ impl Cli {
         let mut after_options = false;
 
         for argument in arguments {
+            let argument = argument.as_os_str();
             if after_options {
                 push_operand(&mut cli, clean_app_mode, argument)?;
                 continue;
@@ -78,6 +93,7 @@ impl Cli {
                     ));
                 }
                 b"--clean" => cli.clean = true,
+                b"--clean-unaffiliated" => cli.clean_unaffiliated = true,
                 b"--clean-app" => clean_app_mode = true,
                 _ if bytes.starts_with(b"--clean-app=") => {
                     clean_app_mode = true;
@@ -104,6 +120,16 @@ impl Cli {
                 "rm: cannot combine --clean and --clean-app",
             ));
         }
+        if cli.clean_unaffiliated && (cli.clean || clean_app_mode) {
+            return Err(AppError::usage(
+                "rm: cannot combine --clean-unaffiliated with --clean or --clean-app",
+            ));
+        }
+        if cli.clean_unaffiliated && !cli.operands.is_empty() {
+            return Err(AppError::usage(
+                "rm: --clean-unaffiliated takes no paths or application names; it uses the current filesystem's trash",
+            ));
+        }
         if clean_app_mode && cli.clean_apps.is_empty() {
             return Err(AppError::usage(
                 "rm: option '--clean-app' requires at least one app name",
@@ -114,15 +140,15 @@ impl Cli {
     }
 
     pub fn is_cleanup(&self) -> bool {
-        self.clean || !self.clean_apps.is_empty()
+        self.clean || self.clean_unaffiliated || !self.clean_apps.is_empty()
     }
 }
 
-fn push_operand(cli: &mut Cli, clean_app_mode: bool, argument: OsString) -> Result<()> {
+fn push_operand(cli: &mut Cli, clean_app_mode: bool, argument: &OsStr) -> Result<()> {
     if clean_app_mode {
-        add_clean_app(&mut cli.clean_apps, &argument)
+        add_clean_app(&mut cli.clean_apps, argument)
     } else {
-        cli.operands.push(argument);
+        cli.operands.push(argument.to_owned());
         Ok(())
     }
 }
@@ -176,6 +202,7 @@ SYNOPSIS
     {program} --clean [-f]
     {program} --clean PATH... [-f]
     {program} --clean-app APP... [-f]
+    {program} --clean-unaffiliated [-f]
     {program} --audit [--json] [ROOT]
     {program} --help
     {program} --version
@@ -224,6 +251,16 @@ OPTIONS
         Permanently delete direct run folders whose name or metadata process
         chain exactly matches any APP. Names are checked before metadata is read.
 
+    --clean-unaffiliated
+        Permanently delete unaffiliated top-level entries and their contents from
+        the current filesystem's trash, using --audit attribution rules. Includes
+        loose files, directories, and symlinks, but preserves trash control files
+        and entries with a usable app prefix or metadata chain. Takes no operands
+        and cannot be combined with other cleanup modes or --audit.
+        Requires typing 'DELETE N UNAFFILIATED' unless -f is supplied. Metadata
+        permission/read errors or selected entries with nested mounts abort the
+        scan before any deletion; -f does not bypass these checks.
+
     --audit [ROOT]
         Read-only application breakdown of the current filesystem's trash, or
         the specified trash root. Shows entry and recursive file/folder counts,
@@ -245,6 +282,9 @@ OPERATION
     It reads an existing trash root and holds an existing lock shared against
     cleanup, without creating files. Unreadable entries produce partial totals.
 
+    Explicit cleanup modes do not use process-exception bypasses. They validate
+    their arguments and roots and obtain confirmation before permanent deletion.
+
     For movement and cleanup:
     1. Normal rm requests from exception-list parents bypass trash through /bin/rm.
     2. Each target is moved to a private run under MOUNTPOINT/TRASH_SUBDIR.
@@ -258,6 +298,7 @@ EXAMPLES
     {program} --clean
     {program} -f --clean '/trash/(agy)run/payload/one'
     {program} -f --clean-app agy codex
+    {program} --clean-unaffiliated
     {program} --audit
     {program} --audit --json /trash
 
@@ -311,7 +352,7 @@ mod tests {
     use std::ffi::OsString;
     use std::os::unix::ffi::OsStringExt;
 
-    use super::{Cli, InteractiveMode, help, requests_audit};
+    use super::{Cli, InteractiveMode, help, requests_audit, requests_cleanup};
 
     fn args(values: &[&str]) -> Vec<OsString> {
         values.iter().map(OsString::from).collect()
@@ -325,6 +366,67 @@ mod tests {
         assert!(!requests_audit(&args(&["--", "--audit"])));
         assert!(!requests_audit(&args(&["--clean-app", "--", "--audit"])));
         assert!(!requests_audit(&args(&["./--audit"])));
+    }
+
+    #[test]
+    fn cleanup_dispatch_respects_exact_options_and_the_separator() {
+        for option in [
+            "--clean",
+            "--clean-app",
+            "--clean-app=par",
+            "--clean-unaffiliated",
+        ] {
+            assert!(requests_cleanup(&args(&["-f", option])));
+            assert!(!requests_cleanup(&args(&["--", option])));
+        }
+        assert!(!requests_cleanup(&args(&["./--clean-unaffiliated"])));
+        assert!(!requests_cleanup(&args(&["--clean-unaffiliated=app"])));
+        assert!(!requests_cleanup(&args(&["--cleaner"])));
+    }
+
+    #[test]
+    fn unaffiliated_cleanup_is_a_distinct_operand_free_mode() {
+        for values in [
+            args(&["--clean-unaffiliated"]),
+            args(&["-f", "--clean-unaffiliated"]),
+        ] {
+            let cli = Cli::parse(values).unwrap();
+            assert!(cli.clean_unaffiliated);
+            assert!(cli.is_cleanup());
+            assert!(!cli.clean);
+            assert!(cli.clean_apps.is_empty());
+            assert!(cli.operands.is_empty());
+        }
+        let cli = Cli::parse(args(&["--", "--clean-unaffiliated"])).unwrap();
+        assert!(!cli.is_cleanup());
+        assert_eq!(cli.operands, args(&["--clean-unaffiliated"]));
+    }
+
+    #[test]
+    fn unaffiliated_cleanup_rejects_other_modes_and_operands() {
+        for values in [
+            args(&["--clean-unaffiliated", "--clean"]),
+            args(&["--clean", "--clean-unaffiliated"]),
+            args(&["--clean-unaffiliated", "--clean-app", "codex"]),
+            args(&["--clean-app=codex", "--clean-unaffiliated"]),
+            args(&["--clean-unaffiliated", "/trash"]),
+            args(&["/trash", "--clean-unaffiliated"]),
+            args(&["--clean-unaffiliated", "--", "file"]),
+            args(&["--clean-unaffiliated=app"]),
+        ] {
+            assert_eq!(Cli::parse(values).unwrap_err().code, 2);
+        }
+    }
+
+    #[test]
+    fn literal_unaffiliated_paths_and_apps_keep_their_meaning() {
+        let cli = Cli::parse(args(&["--clean", "unaffiliated"])).unwrap();
+        assert!(cli.clean);
+        assert!(!cli.clean_unaffiliated);
+        assert_eq!(cli.operands, args(&["unaffiliated"]));
+        let cli = Cli::parse(args(&["--clean-app", "unaffiliated"])).unwrap();
+        assert!(!cli.clean_unaffiliated);
+        assert_eq!(cli.clean_apps, ["unaffiliated"]);
     }
 
     #[test]

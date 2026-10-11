@@ -19,6 +19,9 @@ exception.
 The root remains raw filesystem storage. Manually adding or deleting run directories
 does not corrupt an index because there is no database. Malformed or blank metadata
 cannot trigger an app match; a valid exact `(app)` folder prefix can still match.
+For `--clean-unaffiliated`, missing or invalid attribution instead selects the
+entry for deliberate permanent deletion. Metadata permission or I/O errors abort
+that cleanup before any deletion; they are not treated as missing attribution.
 
 ## Safety Invariants
 
@@ -32,12 +35,15 @@ cannot trigger an app match; a valid exact `(app)` folder prefix can still match
 8. Process exception and `--clean-app` matching use complete application names.
 9. Cleanup and active moves cannot overlap because their locks conflict.
 10. Permanent cleanup passes `--one-file-system` to `/bin/rm`.
-
+11. Unaffiliated cleanup validates its full selection before deletion, including
+    nested same-device bind mounts, and requires counted typed confirmation unless
+    `--force` is explicitly supplied.
 ## Permanent Deletion Boundary
 
 Only two paths deliberately execute `/bin/rm`:
 
-- An exact process exception receives the original command arguments unchanged.
+- An exact process exception receives normal removal arguments unchanged. Explicit
+  cleanup options never use this bypass.
 - A validated cleanup operation receives only selected trash paths and fixed safety
   options.
 

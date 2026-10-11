@@ -48,6 +48,16 @@ impl MetadataReader {
             managed,
         }
     }
+
+    pub fn is_unaffiliated(&mut self, path: &Path, mounts: &MountTable) -> io::Result<bool> {
+        // Any usable prefix establishes affiliation, regardless of a preferred agent.
+        if application_prefix(path).is_some() {
+            return Ok(false);
+        }
+        let metadata = self.entry_metadata(path, mounts)?;
+        let chain = metadata.as_ref().map(|value| value.invoked_by.as_str());
+        Ok(choose_application(None, chain).is_none())
+    }
 }
 
 fn application_prefix(path: &Path) -> Option<&str> {

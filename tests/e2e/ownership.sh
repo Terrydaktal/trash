@@ -92,5 +92,39 @@ check report_permission_failure_returns_nonzero test "$status" -eq 1
 check report_permission_failure_marks_partial_totals jq -e '.complete == false and .total.errors > 0 and .total.files == 1' /tmp/report-partial.json
 check report_permission_failure_preserves_hidden_file test -f /tmp/trash/unreadable/hidden-file
 
+cd /tmp
+set +e
+setpriv --reuid=1000 --regid=1000 --clear-groups "$tool" --clean-unaffiliated -f >/tmp/unaffiliated-permission.out 2>/tmp/unaffiliated-permission.err
+status=$?
+set -e
+check unaffiliated_unreadable_directory_fails_closed test "$status" -eq 1
+check unaffiliated_unreadable_directory_preserves_contents test -f /tmp/trash/unreadable/hidden-file
+check unaffiliated_unreadable_directory_prevents_all_deletions test -f /tmp/trash/readable-file
+/bin/rm -rf -- /tmp/trash/unreadable
+
+mkdir -m 0755 /tmp/trash/attribution-denied
+printf '{"invoked_by":"codex"}' >/tmp/trash/attribution-denied/metadata.json
+chmod 0600 /tmp/trash/attribution-denied/metadata.json
+set +e
+setpriv --reuid=1000 --regid=1000 --clear-groups "$tool" --clean-unaffiliated -f >/tmp/unaffiliated-permission.out 2>/tmp/unaffiliated-permission.err
+status=$?
+set -e
+check unaffiliated_unreadable_metadata_fails_closed test "$status" -eq 1
+check unaffiliated_unreadable_metadata_preserves_affiliated_entry test -f /tmp/trash/attribution-denied/metadata.json
+check unaffiliated_unreadable_metadata_prevents_all_deletions test -f /tmp/trash/readable-file
+mv /tmp/trash/attribution-denied '/tmp/trash/(paru)attribution-denied'
+setpriv --reuid=1000 --regid=1000 --clear-groups "$tool" --clean-unaffiliated -f >/tmp/unaffiliated-permission.out 2>/tmp/unaffiliated-permission.err
+check unaffiliated_valid_prefix_skips_unreadable_metadata test -f '/tmp/trash/(paru)attribution-denied/metadata.json'
+check unaffiliated_valid_prefix_allows_other_candidates test ! -e /tmp/trash/readable-file
+
+mkdir -m 0755 /tmp/trash/deletion-denied
+printf data >/tmp/trash/deletion-denied/file
+set +e
+setpriv --reuid=1000 --regid=1000 --clear-groups "$tool" --clean-unaffiliated -f >/tmp/unaffiliated-permission.out 2>/tmp/unaffiliated-permission.err
+status=$?
+set -e
+check unaffiliated_permanent_deletion_failure_returns_nonzero test "$status" -eq 1
+check unaffiliated_permanent_deletion_failure_preserves_protected_file test -f /tmp/trash/deletion-denied/file
+
 printf 'OWNERSHIP_RESULT pass=%s fail=%s\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

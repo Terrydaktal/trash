@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Added `trash --clean-unaffiliated [-f]` to permanently remove loose and
+  unattributable entries on the current filesystem using the audit's shared rules,
+  with counted typed confirmation and no metadata reads for valid app prefixes.
+- Unaffiliated cleanup preserves app-owned entries and trash control files, does
+  not follow symlinks, and aborts before deletion on attribution I/O failures or
+  selected entries containing nested mounts, including same-device bind mounts.
+- Explicit cleanup options now bypass process-exception forwarding, keeping
+  validation and confirmation active even under excepted applications.
+- Added unaffiliated cleanup regressions for audit parity, exact app preservation,
+  hidden and unusual names, confirmation, locks, ownership, nested mounts, custom
+  roots, current-filesystem selection, and deletion batches exceeding 4,096 paths.
 - Added read-only `trash --audit [--json] [ROOT]` reporting with per-app
   entry, recursive content, apparent-size, and allocated-disk totals, plus an
   unaffiliated category for loose or unattributable entries.

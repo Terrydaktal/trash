@@ -28,6 +28,10 @@ pub fn execute(
     original: Vec<OsString>,
 ) -> Result<u8> {
     let mounts = MountTable::load()?;
+    if cli.clean_unaffiliated {
+        cleanup::clean_unaffiliated(&config, &mounts, cli.force)?;
+        return Ok(0);
+    }
     if cli.clean {
         if cli.operands.is_empty() {
             cleanup::clean_all(&config, &mounts, cli.force)?;

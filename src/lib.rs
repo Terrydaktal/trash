@@ -47,7 +47,7 @@ fn run_inner() -> Result<u8, AppError> {
 
     let config = Config::from_env()?;
     let chain = ProcessChain::inspect(&config.exceptions);
-    if chain.must_bypass {
+    if chain.must_bypass && !cli::requests_cleanup(&original) {
         return exec_real_rm(&original);
     }
 

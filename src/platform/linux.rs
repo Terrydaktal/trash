@@ -52,6 +52,12 @@ impl MountTable {
     pub fn is_known_mountpoint(&self, absolute_path: &Path) -> bool {
         self.mountpoint_set.contains(absolute_path)
     }
+    pub fn nested_mountpoints<'a>(&'a self, root: &'a Path) -> impl Iterator<Item = &'a Path> {
+        self.mountpoints
+            .iter()
+            .map(PathBuf::as_path)
+            .filter(move |path| *path != root && path.starts_with(root))
+    }
 }
 
 pub fn canonical_location(path: &Path) -> io::Result<PathBuf> {
@@ -125,7 +131,33 @@ pub fn rename_noreplace(source: &Path, destination: &Path) -> io::Result<()> {
 mod tests {
     use std::path::PathBuf;
 
-    use super::{decode_mount_field, parse_mountpoint};
+    use super::{MountTable, decode_mount_field, parse_mountpoint};
+
+    #[test]
+    fn nested_mounts_include_bind_mounts_but_not_sibling_prefixes() {
+        let mountpoints = [
+            "/",
+            "/trash",
+            "/trash/item/bind",
+            "/trash/file",
+            "/trash-other/bind",
+        ]
+        .map(PathBuf::from)
+        .to_vec();
+        let mounts = MountTable {
+            mountpoint_set: mountpoints.iter().cloned().collect(),
+            mountpoints,
+        };
+        let root = PathBuf::from("/trash");
+        let nested = mounts.nested_mountpoints(&root).collect::<Vec<_>>();
+        assert_eq!(
+            nested,
+            [
+                PathBuf::from("/trash/item/bind"),
+                PathBuf::from("/trash/file")
+            ]
+        );
+    }
 
     #[test]
     fn mountinfo_escapes_are_decoded() {

@@ -14,7 +14,7 @@ is retained only as a behavioral reference.
 - Refuses filesystem mountpoints and paths already inside a trash root.
 - Creates collision-safe, private run directories grouped by command invocation.
 - Records `metadata.json` and append-only `items.jsonl` audit data.
-- Supports exact-path, whole-root, and exact-application cleanup.
+- Supports exact-path, whole-root, exact-application, and unaffiliated cleanup.
 - Reports application file/folder counts and disk usage with `trash --audit`,
   including unaffiliated folders moved into trash manually.
 - Scans application cleanup in one native directory pass and reads metadata only
@@ -44,7 +44,7 @@ is retained only as a behavioral reference.
 |-- reference/trash.bash        # Frozen pre-Rust implementation; not installed
 |-- src/
 |   |-- report/                 # Recursive counting and table/JSON output
-|   |-- attribution.rs          # Audit application attribution
+|   |-- attribution.rs          # Shared audit and unaffiliated-cleanup attribution
 |   |-- main.rs                 # Minimal process entry point
 |   |-- lib.rs                  # Top-level dispatch and /bin/rm exception exec
 |   |-- cli.rs                  # rm-compatible parser and complete help text
@@ -57,12 +57,13 @@ is retained only as a behavioral reference.
 |       |-- metadata.rs         # JSON metadata and manifest serialization
 |       |-- run.rs              # Private run creation and lifecycle
 |       |-- move_item.rs        # Target validation and atomic movement
-|       `-- cleanup/            # Whole-root, app, and exact-path cleanup
+|       `-- cleanup/            # Whole-root, app, exact-path, unaffiliated cleanup
 |-- tests/
 |   |-- report.rs               # Reporting CLI, attribution, counts, and size tests
 |   |-- e2e.sh                  # Namespace test dependency check and runner
 |   |-- e2e/
 |   |   |-- namespace.sh        # Filesystem, CLI, locking, and failure regressions
+|   |   |-- unaffiliated.sh     # Unaffiliated selection, confirmation, safety tests
 |   |   `-- ownership.sh        # Subordinate-ID root/non-root ownership regressions
 |   `-- scale.sh                # 100,000/500,000-entry cleanup regressions
 `-- .github/workflows/ci.yml    # Formatting, lint, unit, and end-to-end CI
@@ -126,6 +127,7 @@ rm -rf --one-file-system build-cache
 trash --clean
 trash -f --clean '/trash/(agy)run/payload/file.txt'
 trash -f --clean-app agy codex
+trash --clean-unaffiliated
 trash --help
 trash --audit /trash
 ```
@@ -185,6 +187,36 @@ memory. It opens an existing `.trash.lock` read-only and holds a shared lock aga
 cleanup; it never creates a lock. Concurrent moves or manual edits can still change
 the tree during a report, so this is a live view rather than an atomic snapshot.
 
+## Unaffiliated Cleanup
+
+```bash
+trash --audit                 # Review the current filesystem's trash first
+trash --clean-unaffiliated    # Permanently remove its unaffiliated entries
+```
+
+This selects the audit's `unaffiliated` category: loose files and symlinks, manually
+moved directories, and runs without a usable `(APP)` prefix or `invoked_by` chain.
+Hidden entries and all contents of selected directories are included. Selection
+uses only top-level names and metadata, not a recursive size scan. Valid app
+prefixes skip metadata reads entirely. An application literally named `unaffiliated`
+is affiliated and is not selected; `--clean-app unaffiliated` retains its exact
+application-matching meaning, and `--clean unaffiliated` still denotes a path.
+
+The command accepts no paths or app names and cannot be combined with another
+cleanup mode or `--audit`. It uses the trash on the current working directory's
+filesystem. It validates all candidates under an exclusive lock before deleting
+anything, then asks you to type `DELETE N UNAFFILIATED`, where `N` is the number of
+top-level entries. `trash -f --clean-unaffiliated` skips that prompt only. A missing
+trash root or no matches succeeds without prompting or creating a trash root.
+
+Trash control files (`.trash.lock` and `.trash-root`) and affiliated entries are
+preserved. Symlinks are removed without following their targets. Nested mounts,
+including same-device bind mounts anywhere inside a selected directory, abort the
+operation before any deletion. Unlike the descriptive audit, cleanup also aborts
+if metadata needed for attribution cannot be read due to permissions or I/O errors;
+it never treats those errors as permission to delete. Missing, blank, malformed,
+oversized, and non-regular metadata use the audit's normal fallback rules.
+
 ## Configuration
 
 `TRASH_SUBDIR` selects one safe directory name at each mountpoint. The default is
@@ -201,6 +233,8 @@ export TRASH_EXCEPTIONS="custom-cleaner another-cleaner"
 Built-in exceptions are `paru`, `makepkg`, `yay`, and `trigger.sh`. `netmgr` is a
 hardcoded exception. For normal removal, an exception executes `/bin/rm` with the
 original arguments; substring matches such as `par` versus `paru` are never used.
+Explicit cleanup modes always use trash's own validation and confirmation instead
+of forwarding their options to `/bin/rm` through an exception.
 
 ## Operation Pipelines
 

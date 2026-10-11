@@ -11,7 +11,8 @@ parses untrusted command input cannot permanently delete data, and code that inv
 - `cli.rs` parses the supported GNU `rm` subset and owns help text.
 - `config.rs` validates environment configuration and builds exact process exceptions.
 - `process_chain.rs` walks `/proc` without spawning subprocesses.
-- `attribution.rs` resolves exact application prefixes and chains for audit reports.
+- `attribution.rs` shares exact prefix/chain attribution between audit and
+  unaffiliated cleanup; destructive selection propagates metadata I/O failures.
 - `platform/linux.rs` parses mountinfo and wraps `renameat2(RENAME_NOREPLACE)`.
 - `trash/root.rs` locates, creates, and validates trusted trash roots.
 - `trash/locking.rs` holds shared move locks or exclusive cleanup locks.
@@ -21,15 +22,18 @@ parses untrusted command input cannot permanently delete data, and code that inv
 - `trash/cleanup/all.rs` streams direct entries through bounded deletion batches.
 - `trash/cleanup/apps.rs` performs one direct scan and exact app matching.
 - `trash/cleanup/paths.rs` canonicalizes and validates all requested paths first.
+- `trash/cleanup/unaffiliated.rs` selects unattributable direct entries, validates
+  mount boundaries before confirmation, and preserves affiliated entries.
 - `permanent.rs` is the single normal cleanup gateway to `/bin/rm`.
 - `report/` handles `--audit` arguments, command output, and counting. `lib.rs`
   selects this read-only mode before rm exception dispatch.
 
 ## Move Pipeline
 
-`lib.rs` validates configuration before reading process ancestry. An exact exception
-replaces the current process with `/bin/rm`; otherwise the CLI parser selects normal
-movement or one cleanup mode.
+`lib.rs` validates configuration before reading process ancestry for normal removal.
+An exact exception
+replaces the current process with `/bin/rm` for normal removal requests only;
+explicit cleanup options always go through trash's CLI parser and safety checks.
 
 Normal movement creates `Metadata` once and a `Run` lazily for each mountpoint. Every
 run owns its shared lock and open manifest. `move_item` rejects unsafe sources before
@@ -47,6 +51,11 @@ before acquiring an exclusive lock.
   and parses `metadata.json` only for non-name matches.
 - Path cleanup canonicalizes parent directories without following final symlinks,
   validates every target, deduplicates paths, confirms, then deletes.
+- Unaffiliated cleanup scans direct entries once using shared audit attribution,
+  skips metadata reads for usable prefixes, and fails closed on attribution I/O
+  errors. It builds a set of top-level entries containing mounts from mountinfo,
+  so even deeply nested same-device bind mounts are protected without walking
+  payload trees. All targets are selected before confirmation or deletion.
 Permanent removal is always `/bin/rm --one-file-system -rf -- PATH...`. Batches are
 limited to 4,096 paths and half of the platform `ARG_MAX`, capped at 1 MiB.
 
