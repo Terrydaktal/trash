@@ -1,9 +1,11 @@
+mod attribution;
 mod cli;
 mod config;
 mod error;
 mod permanent;
 mod platform;
 mod process_chain;
+mod report;
 mod trash;
 mod ui;
 
@@ -37,6 +39,11 @@ fn run_inner() -> Result<u8, AppError> {
         .unwrap_or("trash")
         .to_owned();
     let original = argv.into_iter().skip(1).collect::<Vec<_>>();
+
+    // Audits must never reach the permanent-removal exception dispatch.
+    if cli::requests_audit(&original) {
+        return report::execute(original.into_iter());
+    }
 
     let config = Config::from_env()?;
     let chain = ProcessChain::inspect(&config.exceptions);

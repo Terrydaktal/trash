@@ -603,5 +603,25 @@ check cleanup_tty_wrong_confirmation_preserves_data test -d /tmp/trash/prompt-pr
 printf '/tmp/trash\n' | script -qefc "cd /tmp && '$tool' --clean" /dev/null >/dev/null 2>&1
 check cleanup_tty_exact_confirmation_succeeds test ! -e /tmp/trash/prompt-preserve
 
+mkdir -p /tmp/trash/report-bind /tmp/trash/report-other-fs /tmp/trash/report-metadata "$work/report-outside"
+printf outside >"$work/report-outside/external-file"
+printf counted >/tmp/trash/.report-hidden
+mount --bind "$work/report-outside" /tmp/trash/report-bind
+mount -t tmpfs tmpfs /tmp/trash/report-other-fs
+printf outside >/tmp/trash/report-other-fs/external-file
+printf '{"invoked_by":"codex"}' >"$work/report-external-metadata.json"
+: >/tmp/trash/report-metadata/metadata.json
+mount --bind "$work/report-external-metadata.json" /tmp/trash/report-metadata/metadata.json
+"$tool" --audit --json /tmp/trash >"$work/report.json"
+check report_skips_bind_and_other_filesystem_mounts jq -e '.total.skipped_mounts == 3' "$work/report.json"
+check report_counts_only_in_scope_files jq -e '.total.files == 1 and .total.folders == 1' "$work/report.json"
+check report_does_not_attribute_using_mounted_metadata jq -e '.applications | length == 1 and .[0].application == null' "$work/report.json"
+check report_scan_with_excluded_mounts_completes jq -e '.complete == true' "$work/report.json"
+(cd /tmp && "$tool" --audit --json) >"$work/report-default.json"
+check report_defaults_to_current_filesystem jq -e '.root == "/tmp/trash" and .total.files == 1' "$work/report-default.json"
+umount /tmp/trash/report-bind /tmp/trash/report-other-fs /tmp/trash/report-metadata/metadata.json
+rmdir /tmp/trash/report-bind /tmp/trash/report-other-fs
+check report_preserves_external_file test -f "$work/report-outside/external-file"
+
 printf 'RESULT pass=%s fail=%s\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

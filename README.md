@@ -15,6 +15,8 @@ is retained only as a behavioral reference.
 - Creates collision-safe, private run directories grouped by command invocation.
 - Records `metadata.json` and append-only `items.jsonl` audit data.
 - Supports exact-path, whole-root, and exact-application cleanup.
+- Reports application file/folder counts and disk usage with `trash --audit`,
+  including unaffiliated folders moved into trash manually.
 - Scans application cleanup in one native directory pass and reads metadata only
   when the run-folder name does not already match.
 - Uses shared locks for moves and exclusive locks for permanent cleanup.
@@ -41,6 +43,8 @@ is retained only as a behavioral reference.
 |   `-- fish/trash.fish         # Fish alias and sudo forwarding function
 |-- reference/trash.bash        # Frozen pre-Rust implementation; not installed
 |-- src/
+|   |-- report/                 # Recursive counting and table/JSON output
+|   |-- attribution.rs          # Audit application attribution
 |   |-- main.rs                 # Minimal process entry point
 |   |-- lib.rs                  # Top-level dispatch and /bin/rm exception exec
 |   |-- cli.rs                  # rm-compatible parser and complete help text
@@ -53,8 +57,9 @@ is retained only as a behavioral reference.
 |       |-- metadata.rs         # JSON metadata and manifest serialization
 |       |-- run.rs              # Private run creation and lifecycle
 |       |-- move_item.rs        # Target validation and atomic movement
-|       `-- cleanup/            # Whole-root, app, and exact-path cleanup modes
+|       `-- cleanup/            # Whole-root, app, and exact-path cleanup
 |-- tests/
+|   |-- report.rs               # Reporting CLI, attribution, counts, and size tests
 |   |-- e2e.sh                  # Namespace test dependency check and runner
 |   |-- e2e/
 |   |   |-- namespace.sh        # Filesystem, CLI, locking, and failure regressions
@@ -122,11 +127,63 @@ trash --clean
 trash -f --clean '/trash/(agy)run/payload/file.txt'
 trash -f --clean-app agy codex
 trash --help
+trash --audit /trash
 ```
 
 Directories do not require `-r`; they are renamed as complete trees. Shell globbing
 still happens before `trash` runs, so `*` includes exactly the paths selected by the
 calling shell.
+
+## Trash Breakdown
+
+`trash --audit` scans the current filesystem's trash root. Supply an explicit root
+to inspect a different one. It does not move or delete anything:
+
+```bash
+trash --audit /trash
+trash --audit --json /trash
+trash --audit /media/lewis/disk/trash
+trash --audit --help
+```
+
+The default output is a table sorted by allocated disk usage. Each application has
+one row with `Entries`, `Files`, `Folders`, `Links`, `Other`, `Size`, and `Disk`, plus
+an always-present `unaffiliated` row and a total. `Entries` counts direct runs or
+loose items; the other counts describe their recursive contents, including hidden
+items. Recognized run directories, `payload/` wrappers, and their audit files are
+excluded from content counts. Their bytes still contribute to the application's
+size. The `root/control` row accounts for the root directory and control files.
+
+Audit mode is selected before process-exception handling and never invokes
+`/bin/rm`. Combining `--audit` with cleanup or deletion flags is rejected.
+`--json` is accepted only in audit mode.
+
+Attribution prefers an exact `(codex)`/`(agy)` prefix, then an exact `codex`/`agy`
+member of `metadata.json`'s `invoked_by` chain, then the recorded `(APP)` prefix,
+then the nearest usable chain member. This corrects older `(bash)` labels when the
+chain records an agent. Each entry belongs to one group, so groups do not overlap.
+Missing, malformed, unreadable, or oversized metadata falls back to the prefix or
+`unaffiliated`. Ordinary checkpoint `manifest.json` files are never used for
+attribution. A plain `mv folder /trash/` therefore appears as unaffiliated unless
+the folder already carries an application prefix or usable trash metadata.
+
+`Size` sums apparent sizes; `Disk` sums allocated blocks. Hard-linked data is charged
+once across the report, to the first group encountered, while every name is counted.
+Reflink/shared extents can still be charged more than once, so disk usage is not a
+guarantee of space reclaimed by deletion. Symlinks are counted without following
+them, and nested mounts (including same-device bind mounts) are excluded.
+
+JSON uses `application: null` for unaffiliated items, exact `apparent_bytes` and
+`disk_bytes` values, an `overhead` object, and a `total` object. `complete: false`,
+`errors`, and bounded `warnings` identify partial scans; those return status 1.
+`skipped_mounts` reports deliberately excluded mounts. Missing roots also return 1.
+
+The scan reads only directory entries, file attributes, and top-level metadata
+(limited to 1 MiB per file). It visits all contents to obtain recursive counts and
+keeps only the current directory branch and multiply-linked inode identities in
+memory. It opens an existing `.trash.lock` read-only and holds a shared lock against
+cleanup; it never creates a lock. Concurrent moves or manual edits can still change
+the tree during a report, so this is a live view rather than an atomic snapshot.
 
 ## Configuration
 
@@ -142,8 +199,8 @@ export TRASH_EXCEPTIONS="custom-cleaner another-cleaner"
 ```
 
 Built-in exceptions are `paru`, `makepkg`, `yay`, and `trigger.sh`. `netmgr` is a
-hardcoded exception. An exception executes `/bin/rm` with the original arguments;
-substring matches such as `par` versus `paru` are never used.
+hardcoded exception. For normal removal, an exception executes `/bin/rm` with the
+original arguments; substring matches such as `par` versus `paru` are never used.
 
 ## Operation Pipelines
 

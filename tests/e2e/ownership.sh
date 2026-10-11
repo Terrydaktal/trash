@@ -81,5 +81,16 @@ check source_directory_permission_failure_is_reported test "$status" -eq 1
 check source_directory_permission_failure_preserves_source test -e /tmp/locked-parent/permission-source
 check failed_permission_move_removes_empty_run test "$(find /tmp/trash -mindepth 1 -maxdepth 1 -type d | wc -l)" -eq 0
 
+mkdir -m 0700 /tmp/trash/unreadable
+printf hidden >/tmp/trash/unreadable/hidden-file
+printf readable >/tmp/trash/readable-file
+set +e
+setpriv --reuid=1000 --regid=1000 --clear-groups "$tool" --audit --json /tmp/trash >/tmp/report-partial.json 2>/tmp/report-partial.err
+status=$?
+set -e
+check report_permission_failure_returns_nonzero test "$status" -eq 1
+check report_permission_failure_marks_partial_totals jq -e '.complete == false and .total.errors > 0 and .total.files == 1' /tmp/report-partial.json
+check report_permission_failure_preserves_hidden_file test -f /tmp/trash/unreadable/hidden-file
+
 printf 'OWNERSHIP_RESULT pass=%s fail=%s\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

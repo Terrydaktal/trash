@@ -11,6 +11,7 @@ parses untrusted command input cannot permanently delete data, and code that inv
 - `cli.rs` parses the supported GNU `rm` subset and owns help text.
 - `config.rs` validates environment configuration and builds exact process exceptions.
 - `process_chain.rs` walks `/proc` without spawning subprocesses.
+- `attribution.rs` resolves exact application prefixes and chains for audit reports.
 - `platform/linux.rs` parses mountinfo and wraps `renameat2(RENAME_NOREPLACE)`.
 - `trash/root.rs` locates, creates, and validates trusted trash roots.
 - `trash/locking.rs` holds shared move locks or exclusive cleanup locks.
@@ -21,6 +22,8 @@ parses untrusted command input cannot permanently delete data, and code that inv
 - `trash/cleanup/apps.rs` performs one direct scan and exact app matching.
 - `trash/cleanup/paths.rs` canonicalizes and validates all requested paths first.
 - `permanent.rs` is the single normal cleanup gateway to `/bin/rm`.
+- `report/` handles `--audit` arguments, command output, and counting. `lib.rs`
+  selects this read-only mode before rm exception dispatch.
 
 ## Move Pipeline
 
@@ -40,19 +43,26 @@ All cleanup modes resolve the trash root from the current filesystem and validat
 before acquiring an exclusive lock.
 
 - Whole-root cleanup confirms once and streams direct non-control entries in batches.
-- App cleanup scans direct directories once, compares precomputed `(app)` prefixes,
+- App cleanup scans direct directories once, checks exact `(app)` prefixes,
   and parses `metadata.json` only for non-name matches.
 - Path cleanup canonicalizes parent directories without following final symlinks,
   validates every target, deduplicates paths, confirms, then deletes.
-
 Permanent removal is always `/bin/rm --one-file-system -rf -- PATH...`. Batches are
 limited to 4,096 paths and half of the platform `ARG_MAX`, capped at 1 MiB.
 
 ## Concurrency
 
+`trash --audit` resolves a root, reads application prefixes and optional execution
+chains, walks each direct entry once, and aggregates content counts and byte sizes.
+Its iterative walk does not follow descendant symlinks or nested mounts. It does
+not create runs, manifests, or lock files. Read errors leave a partial report with
+an unsuccessful exit status. The table and JSON outputs share the same counters.
+
 The `.trash.lock` file uses advisory `flock` semantics. Move invocations hold shared
 locks for the lifetime of their runs. Cleanup holds an exclusive lock from validation
 through deletion. Lock files are opened with `O_NOFOLLOW | O_CLOEXEC`.
+Reporting takes a shared lock through a read-only descriptor when the lock file
+already exists, preventing cleanup during the scan but permitting concurrent moves.
 
 ## Platform Boundary
 

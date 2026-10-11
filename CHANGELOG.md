@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- Added read-only `trash --audit [--json] [ROOT]` reporting with per-app
+  entry, recursive content, apparent-size, and allocated-disk totals, plus an
+  unaffiliated category for loose or unattributable entries.
+- Audit requests bypass permanent-removal exception dispatch and reject deletion
+  options, with usage documented in both `trash --help` and `trash --audit --help`.
+- Prefer recorded `codex`/`agy` ancestry over old shell labels in reports, preserve
+  exact application names, and count hard-linked bytes only once across groups.
+- Added reporting regressions for hidden files, manual archives, malformed metadata,
+  sparse files, symlinks, read-only roots, permissions, and nested/bind mounts.
+
 ## 0.4.0 - 2026-08-31
 
 - Replaced the monolithic Bash implementation with a modular Rust binary.

@@ -3,6 +3,8 @@ mod locking;
 mod metadata;
 mod move_item;
 mod root;
+pub(crate) use locking::read_lock;
+pub(crate) use root::root_path;
 mod run;
 
 use std::ffi::OsString;

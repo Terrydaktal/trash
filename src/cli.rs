@@ -5,6 +5,13 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use crate::config::is_safe_name;
 use crate::error::{AppError, Result};
 
+pub fn requests_audit(arguments: &[OsString]) -> bool {
+    arguments
+        .iter()
+        .take_while(|argument| argument.as_bytes() != b"--")
+        .any(|argument| argument.as_bytes() == b"--audit")
+}
+
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum InteractiveMode {
     Never,
@@ -169,6 +176,7 @@ SYNOPSIS
     {program} --clean [-f]
     {program} --clean PATH... [-f]
     {program} --clean-app APP... [-f]
+    {program} --audit [--json] [ROOT]
     {program} --help
     {program} --version
 
@@ -216,6 +224,16 @@ OPTIONS
         Permanently delete direct run folders whose name or metadata process
         chain exactly matches any APP. Names are checked before metadata is read.
 
+    --audit [ROOT]
+        Read-only application breakdown of the current filesystem's trash, or
+        the specified trash root. Shows entry and recursive file/folder counts,
+        apparent size, allocated disk space, and an unaffiliated category.
+        See {program} --audit --help for attribution and counting details.
+
+    --json
+        With --audit, emit JSON with exact byte counts and scan warnings.
+        Audit mode cannot be combined with cleanup or rm deletion flags.
+
     --help
         Show this help text and exit.
 
@@ -223,7 +241,12 @@ OPTIONS
         Show version information and exit.
 
 OPERATION
-    1. Parent processes in the exception list bypass trash through /bin/rm.
+    --audit is dispatched before process exceptions and never invokes /bin/rm.
+    It reads an existing trash root and holds an existing lock shared against
+    cleanup, without creating files. Unreadable entries produce partial totals.
+
+    For movement and cleanup:
+    1. Normal rm requests from exception-list parents bypass trash through /bin/rm.
     2. Each target is moved to a private run under MOUNTPOINT/TRASH_SUBDIR.
     3. codex or agy is preferred as the run label when present in the chain.
     4. Moves hold shared locks; cleanup holds an exclusive lock.
@@ -235,6 +258,8 @@ EXAMPLES
     {program} --clean
     {program} -f --clean '/trash/(agy)run/payload/one'
     {program} -f --clean-app agy codex
+    {program} --audit
+    {program} --audit --json /trash
 
 FILES
     MOUNTPOINT/TRASH_SUBDIR/<run>/metadata.json
@@ -272,7 +297,7 @@ SECURITY NOTES
 
 EXIT STATUS
     0  Success.
-    1  One or more targets or cleanup actions failed.
+    1  One or more targets or cleanup actions failed, or an audit was incomplete.
     2  Invalid or unsupported command usage.
 
 AUTHORS
@@ -286,10 +311,20 @@ mod tests {
     use std::ffi::OsString;
     use std::os::unix::ffi::OsStringExt;
 
-    use super::{Cli, InteractiveMode, help};
+    use super::{Cli, InteractiveMode, help, requests_audit};
 
     fn args(values: &[&str]) -> Vec<OsString> {
         values.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn audit_dispatch_respects_the_end_of_options() {
+        assert!(requests_audit(&args(&["--audit", "--json", "/trash"])));
+        assert!(requests_audit(&args(&["/trash", "--json", "--audit"])));
+        assert!(requests_audit(&args(&["--clean", "--audit"])));
+        assert!(!requests_audit(&args(&["--", "--audit"])));
+        assert!(!requests_audit(&args(&["--clean-app", "--", "--audit"])));
+        assert!(!requests_audit(&args(&["./--audit"])));
     }
 
     #[test]
