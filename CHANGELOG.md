@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Native moves now reuse payload directory descriptors and use a shared cwd anchor
+  for simple relative operands, retaining no-follow inspection, live cwd resolution,
+  mount/trash-root guards, collision protection and post-move source verification.
+- Reused destination and syscall-name storage, borrowed basenames and mount-table
+  keys, and reduced run selection to one map lookup per operand.
+- Added fast-move regressions for cwd/ancestor renames during confirmation, cwd moved
+  into trash, relative symlinks and bind mounts, raw filenames, exact manifest text,
+  descriptor limits, inode identity, collisions and complex-path fallbacks.
 - Reduced JSON write syscalls by buffering metadata and serializing each manifest
   record into reusable storage, while still writing and flushing after every move.
 - Reused canonical source/root locations, metadata read buffers and traversal stacks;

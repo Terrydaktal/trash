@@ -14,6 +14,8 @@ parses untrusted command input cannot permanently delete data, and code that inv
 - `attribution.rs` shares exact prefix/chain attribution between audit and
   unaffiliated cleanup; destructive selection propagates metadata I/O failures.
 - `platform/linux.rs` parses mountinfo and wraps `renameat2(RENAME_NOREPLACE)`.
+- `platform/directory.rs` owns close-on-exec directory handles, no-follow relative
+  inspection, reusable syscall-name buffers, and allocation-reusing live cwd lookup.
 - `trash/root.rs` locates, creates, and validates trusted trash roots.
 - `trash/locking.rs` holds shared move locks or exclusive cleanup locks.
 - `trash/run.rs` creates one private run for each affected mountpoint.
@@ -71,11 +73,22 @@ limited to 4,096 paths and half of the platform `ARG_MAX`, capped at 1 MiB.
 
 ## Resource Usage
 
+See [performance.md](performance.md) for paired move benchmarks and their limits.
+
 Manifest JSON is serialized into a reusable run-local buffer and written and flushed
 after each move. Metadata output is buffered and flushed before its atomic rename.
 Source metadata and canonical locations are shared by mount and trash-root checks;
 an active run retains its canonical root under its shared lock. Path cleanup reuses
 its root location while still validating root trust for every requested path.
+
+Every run keeps an open payload directory and native renames use its descriptor plus
+a basename. Simple current-directory operands (`file` and `./file`) share a cwd
+descriptor for no-follow inspection, rename, and post-move verification. Its actual
+pathname is fetched for every target, so an externally renamed cwd or ancestor does
+not leave stale mount/trash-root checks. Complex paths and trailing slashes keep the
+existing canonical resolution and pathname fallbacks. Destination paths and syscall
+names reuse session buffers; basenames and mount-table keys are borrowed, and run
+selection uses one map entry lookup. Manifest source/destination text stays unchanged.
 
 Metadata readers reuse their byte storage. App cleanup uses slice parsing for small
 files and an unlimited streaming fallback for large legacy records; audit attribution

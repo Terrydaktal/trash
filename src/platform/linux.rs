@@ -1,7 +1,8 @@
 use std::collections::HashSet;
-use std::ffi::CString;
+use std::ffi::CStr;
 use std::fs;
 use std::io;
+use std::os::fd::RawFd;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
@@ -36,11 +37,16 @@ impl MountTable {
     }
 
     pub fn mountpoint_for_location(&self, location: &Path) -> io::Result<PathBuf> {
+        self.mountpoint_ref_for_location(location)
+            .map(Path::to_path_buf)
+    }
+
+    pub fn mountpoint_ref_for_location(&self, location: &Path) -> io::Result<&Path> {
         self.mountpoints
             .iter()
             .rev()
-            .find(|mountpoint| location == **mountpoint || location.starts_with(mountpoint))
-            .cloned()
+            .find(|mountpoint| location == *mountpoint || location.starts_with(mountpoint))
+            .map(PathBuf::as_path)
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no containing mountpoint"))
     }
 
@@ -108,17 +114,20 @@ fn decode_mount_field(field: &[u8]) -> Vec<u8> {
     decoded
 }
 
-pub fn rename_noreplace(source: &Path, destination: &Path) -> io::Result<()> {
-    let source = CString::new(source.as_os_str().as_bytes())?;
-    let destination = CString::new(destination.as_os_str().as_bytes())?;
-    // SAFETY: both paths are valid NUL-terminated strings and the remaining
-    // syscall arguments are constants accepted by renameat2.
+pub fn rename_noreplace_at(
+    source_directory: RawFd,
+    source: &CStr,
+    destination_directory: RawFd,
+    destination: &CStr,
+) -> io::Result<()> {
+    // SAFETY: both names are terminated and callers keep directory descriptors
+    // alive for this call, or use AT_FDCWD for ordinary path resolution.
     let result = unsafe {
         libc::syscall(
             libc::SYS_renameat2,
-            libc::AT_FDCWD,
+            source_directory,
             source.as_ptr(),
-            libc::AT_FDCWD,
+            destination_directory,
             destination.as_ptr(),
             libc::RENAME_NOREPLACE,
         )

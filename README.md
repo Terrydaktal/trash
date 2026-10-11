@@ -38,6 +38,7 @@ is retained only as a behavioral reference.
 |-- docs/
 |   |-- architecture.md         # Module boundaries and execution pipelines
 |   |-- metadata-format.md      # Run directory and JSON record contracts
+|   |-- performance.md          # Move optimisation measurements and tradeoffs
 |   `-- security-model.md       # Trust boundaries and safety invariants
 |-- integrations/
 |   |-- bash/trash.bash         # Bash aliases for rm and sudo rm
@@ -52,6 +53,7 @@ is retained only as a behavioral reference.
 |   |-- config.rs               # Environment configuration and exception defaults
 |   |-- process_chain.rs        # /proc ancestry and exact application detection
 |   |-- platform/linux.rs       # Mount table parsing and no-replace rename syscall
+|   |-- platform/directory.rs   # Anchored inspection/renames and reusable path buffers
 |   `-- trash/
 |       |-- root.rs             # Trash-root location and trust validation
 |       |-- locking.rs          # Shared/exclusive advisory locking
@@ -65,6 +67,7 @@ is retained only as a behavioral reference.
 |   |-- e2e.sh                  # Namespace test dependency check and runner
 |   |-- e2e/
 |   |   |-- namespace.sh        # Filesystem, CLI, locking, and failure regressions
+|   |   |-- fast_move.sh        # Relative moves, fd limits, and live cwd rename safety
 |   |   |-- unaffiliated.sh     # Unaffiliated selection, confirmation, safety tests
 |   |   |-- largest.sh          # Size ranking, previews, mounts, and cleanup tests
 |   |   `-- ownership.sh        # Subordinate-ID root/non-root ownership regressions

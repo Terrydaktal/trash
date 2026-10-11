@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use crate::config::Config;
 use crate::error::{AppError, Result};
+use crate::platform::Directory;
 
 use super::locking::{LockMode, TrashLock};
 use super::metadata::{ManifestItem, Metadata, random_suffix};
@@ -14,6 +15,7 @@ pub struct Run {
     pub run_dir: PathBuf,
     pub payload_dir: PathBuf,
     pub canonical_root: PathBuf,
+    pub payload_directory: Directory,
     manifest: File,
     record_buffer: Vec<u8>,
     _lock: TrashLock,
@@ -48,10 +50,11 @@ impl Run {
                 .create_new(true)
                 .mode(0o600)
                 .open(run_dir.join("items.jsonl"))?;
-            Ok::<_, std::io::Error>(manifest)
+            let directory = Directory::open(&payload_dir)?;
+            Ok::<_, std::io::Error>((manifest, directory))
         })();
-        let manifest = match setup {
-            Ok(manifest) => manifest,
+        let (manifest, payload_directory) = match setup {
+            Ok(files) => files,
             Err(error) => {
                 let _ = fs::remove_dir_all(&run_dir);
                 return Err(AppError::operation(format!(
@@ -64,6 +67,7 @@ impl Run {
             run_dir,
             payload_dir,
             canonical_root,
+            payload_directory,
             manifest,
             record_buffer: Vec::new(),
             _lock: lock,

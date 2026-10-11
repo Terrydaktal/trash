@@ -1,8 +1,8 @@
-use std::collections::HashMap;
-use std::ffi::{OsStr, OsString};
+use std::collections::{HashMap, hash_map::Entry};
+use std::ffi::{CStr, OsStr};
 use std::fs;
 use std::io;
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -12,7 +12,10 @@ use crate::cli::{Cli, InteractiveMode};
 use crate::config::Config;
 use crate::error::{AppError, Result};
 use crate::permanent;
-use crate::platform::{MountTable, canonical_location_with_metadata, rename_noreplace};
+use crate::platform::{
+    Directory, MountTable, PathCString, canonical_location_with_metadata, current_dir_into,
+    rename_noreplace_at,
+};
 use crate::ui;
 
 use super::metadata::Metadata;
@@ -25,7 +28,13 @@ pub struct TrashSession<'a> {
     cli: &'a Cli,
     metadata: Metadata,
     run_name: String,
-    runs: HashMap<PathBuf, Run>,
+    runs: HashMap<&'a Path, Run>,
+    current_directory: Option<Directory>,
+    cwd_buffer: Vec<u8>,
+    location: PathBuf,
+    destination: PathBuf,
+    source_name: PathCString,
+    destination_name: PathCString,
 }
 
 impl<'a> TrashSession<'a> {
@@ -43,13 +52,51 @@ impl<'a> TrashSession<'a> {
             metadata,
             run_name,
             runs: HashMap::new(),
+            current_directory: None,
+            cwd_buffer: Vec::new(),
+            location: PathBuf::new(),
+            destination: PathBuf::new(),
+            source_name: PathCString::default(),
+            destination_name: PathCString::default(),
         }
     }
 
     pub fn trash_one(&mut self, source: &OsStr) -> Result<()> {
         let source = Path::new(source);
-        let metadata = match fs::symlink_metadata(source) {
-            Ok(metadata) => metadata,
+        let basename = source_basename(source.as_os_str());
+        let simple = is_current_directory_operand(source.as_os_str(), basename);
+        if simple && self.current_directory.is_none() {
+            self.current_directory = Directory::open(Path::new(".")).ok();
+        }
+        let source_directory = if simple {
+            self.current_directory.as_ref()
+        } else {
+            None
+        };
+        let source_name = self
+            .source_name
+            .set(if source_directory.is_some() {
+                basename
+            } else {
+                source.as_os_str()
+            })
+            .map_err(|error| {
+                AppError::operation(format!(
+                    "rm: cannot inspect '{}': {error}",
+                    source.display()
+                ))
+            })?;
+        let mut metadata = None;
+        let inspected = match source_directory {
+            Some(directory) => directory.is_symlink(source_name),
+            None => fs::symlink_metadata(source).map(|value| {
+                let symlink = value.file_type().is_symlink();
+                metadata = Some(value);
+                symlink
+            }),
+        };
+        let is_symlink = match inspected {
+            Ok(symlink) => symlink,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 if self.cli.force {
                     return Ok(());
@@ -67,7 +114,6 @@ impl<'a> TrashSession<'a> {
             }
         };
 
-        let basename = source_basename(source.as_os_str());
         if matches!(basename.as_bytes(), b"." | b"..")
             || matches!(source.as_os_str().as_bytes(), b"." | b"..")
         {
@@ -84,34 +130,48 @@ impl<'a> TrashSession<'a> {
             return Ok(());
         }
 
-        let location = canonical_location_with_metadata(source, &metadata).map_err(|_| {
+        let resolved = if source_directory.is_some() {
+            // The process never chdirs. Fetch its live location, rather than caching
+            // a pathname that could become stale if another process moves an ancestor.
+            current_dir_into(&mut self.location, &mut self.cwd_buffer)
+                .map(|()| self.location.push(basename))
+        } else {
+            canonical_location_with_metadata(
+                source,
+                metadata.as_ref().expect("path metadata was inspected"),
+            )
+            .map(|location| self.location = location)
+        };
+        resolved.map_err(|_| {
             AppError::operation(format!(
                 "rm: cannot remove '{}': failed to determine mountpoint",
                 source.display()
             ))
         })?;
+        let location = &self.location;
         let mountpoint = self
             .mounts
-            .mountpoint_for_location(&location)
+            .mountpoint_ref_for_location(location)
             .map_err(|_| {
                 AppError::operation(format!(
                     "rm: cannot remove '{}': failed to determine mountpoint",
                     source.display()
                 ))
             })?;
-        if !metadata.file_type().is_symlink() && self.mounts.is_known_mountpoint(&location) {
+        if !is_symlink && self.mounts.is_known_mountpoint(location) {
             return Err(AppError::operation(format!(
                 "rm: refusing to trash filesystem mountpoint '{}' (mounted at '{}')",
                 source.display(),
                 mountpoint.display()
             )));
         }
-        let inside_root = self.runs.get(&mountpoint).map_or_else(
-            || is_inside_root(self.config, &location, &mountpoint),
-            |run| location.starts_with(&run.canonical_root),
-        );
+        let entry = self.runs.entry(mountpoint);
+        let inside_root = match &entry {
+            Entry::Occupied(run) => location.starts_with(&run.get().canonical_root),
+            Entry::Vacant(run) => is_inside_root(self.config, location, run.key()),
+        };
         if inside_root {
-            let expected_root = root::root_path(self.config, &mountpoint);
+            let expected_root = root::root_path(self.config, entry.key());
             return Err(AppError::operation(format!(
                 "rm: refusing to trash path inside the trash root '{}' (root '{}')",
                 source.display(),
@@ -125,31 +185,57 @@ impl<'a> TrashSession<'a> {
             )));
         }
 
-        if !self.runs.contains_key(&mountpoint) {
-            let run = Run::create(self.config, &mountpoint, &self.run_name, &self.metadata)?;
-            self.runs.insert(mountpoint.clone(), run);
-        }
-        let run = self
-            .runs
-            .get_mut(&mountpoint)
-            .ok_or_else(|| AppError::operation("rm: internal error: trash run was not retained"))?;
-        let mut destination = run.payload_dir.join(&basename);
-        let mut moved = try_move(source, &destination)?;
+        let run = match entry {
+            Entry::Occupied(run) => run.into_mut(),
+            Entry::Vacant(entry) => {
+                let run = Run::create(self.config, entry.key(), &self.run_name, &self.metadata)?;
+                entry.insert(run)
+            }
+        };
+        let destination = &mut self.destination;
+        destination.clear();
+        destination.push(&run.payload_dir);
+        destination.push(basename);
+        let mut moved = move_anchored(
+            source,
+            destination,
+            source_directory,
+            &run.payload_directory,
+            source_name,
+            &mut self.destination_name,
+            basename,
+        )?;
+        let source_exists = || {
+            source_directory.map_or_else(
+                || path_exists(source),
+                |directory| directory.exists(source_name),
+            )
+        };
 
-        if !moved && !path_exists(source) {
+        if !moved && !source_exists() {
             return Ok(());
         }
-        if !moved && path_exists(&destination) {
+        if !moved && path_exists(destination) {
             for attempt in 1..=100 {
                 let suffix = Local::now().format("%Y%m%d-%H%M%S-%f");
-                let mut collision_name = basename.clone();
+                let mut collision_name = basename.to_owned();
                 collision_name.push(format!("-{suffix}-{}-{attempt}", std::process::id()));
-                destination = run.payload_dir.join(collision_name);
-                moved = try_move(source, &destination)?;
+                destination.clear();
+                destination.push(&run.payload_dir);
+                destination.push(&collision_name);
+                moved = move_anchored(
+                    source,
+                    destination,
+                    source_directory,
+                    &run.payload_directory,
+                    source_name,
+                    &mut self.destination_name,
+                    &collision_name,
+                )?;
                 if moved {
                     break;
                 }
-                if !path_exists(source) {
+                if !source_exists() {
                     return Ok(());
                 }
             }
@@ -161,7 +247,7 @@ impl<'a> TrashSession<'a> {
             )));
         }
 
-        run.record(source, &destination)?;
+        run.record(source, destination)?;
         if self.cli.verbose {
             println!(
                 "trashed '{}' -> '{}'",
@@ -185,7 +271,7 @@ impl<'a> TrashSession<'a> {
     }
 }
 
-fn is_inside_root(config: &Config, source: &Path, mountpoint: &Path) -> bool {
+fn is_inside_root(config: &Config, source_location: &Path, mountpoint: &Path) -> bool {
     let expected = root::root_path(config, mountpoint);
     let root = if expected.exists() {
         fs::canonicalize(&expected).ok()
@@ -195,10 +281,10 @@ fn is_inside_root(config: &Config, source: &Path, mountpoint: &Path) -> bool {
             .and_then(|parent| fs::canonicalize(parent).ok())
             .and_then(|parent| expected.file_name().map(|name| parent.join(name)))
     };
-    root.is_some_and(|root| source.starts_with(root))
+    root.is_some_and(|root| source_location.starts_with(root))
 }
 
-fn source_basename(source: &OsStr) -> OsString {
+fn source_basename(source: &OsStr) -> &OsStr {
     let mut bytes = source.as_bytes();
     while bytes.ends_with(b"/") {
         bytes = &bytes[..bytes.len() - 1];
@@ -207,24 +293,68 @@ fn source_basename(source: &OsStr) -> OsString {
         .rsplit(|byte| *byte == b'/')
         .next()
         .unwrap_or_default();
-    OsString::from_vec(basename.to_vec())
+    OsStr::from_bytes(basename)
+}
+
+fn is_current_directory_operand(source: &OsStr, basename: &OsStr) -> bool {
+    let bytes = source.as_bytes();
+    !matches!(basename.as_bytes(), b"" | b"." | b"..")
+        && (bytes == basename.as_bytes() || bytes.strip_prefix(b"./") == Some(basename.as_bytes()))
 }
 
 fn path_exists(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok()
 }
 
-fn try_move(source: &Path, destination: &Path) -> Result<bool> {
-    try_move_with(source, destination, rename_noreplace)
+fn move_anchored(
+    source: &Path,
+    destination: &Path,
+    source_directory: Option<&Directory>,
+    destination_directory: &Directory,
+    source_name: &CStr,
+    destination_buffer: &mut PathCString,
+    basename: &OsStr,
+) -> Result<bool> {
+    let destination_name = destination_buffer.set(basename).map_err(|error| {
+        AppError::operation(format!("rm: cannot move '{}': {error}", source.display()))
+    })?;
+    try_move_checked_with(
+        source,
+        destination,
+        |_, _| {
+            rename_noreplace_at(
+                source_directory.map_or(libc::AT_FDCWD, Directory::fd),
+                source_name,
+                destination_directory.fd(),
+                destination_name,
+            )
+        },
+        || {
+            source_directory.map_or_else(
+                || path_exists(source),
+                |directory| directory.exists(source_name),
+            )
+        },
+    )
 }
 
+#[cfg(test)]
 fn try_move_with(
     source: &Path,
     destination: &Path,
     rename: impl FnOnce(&Path, &Path) -> io::Result<()>,
 ) -> Result<bool> {
+    try_move_checked_with(source, destination, rename, || path_exists(source))
+}
+
+fn try_move_checked_with(
+    source: &Path,
+    destination: &Path,
+    rename: impl FnOnce(&Path, &Path) -> io::Result<()>,
+    source_exists: impl Fn() -> bool,
+) -> Result<bool> {
     match rename(source, destination) {
-        Ok(()) => return Ok(!path_exists(source)),
+        Ok(()) => return Ok(!source_exists()),
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Ok(false),
         Err(error)
             if matches!(
@@ -236,7 +366,7 @@ fn try_move_with(
                 return Ok(false);
             }
             match fs::rename(source, destination) {
-                Ok(()) => return Ok(!path_exists(source)),
+                Ok(()) => return Ok(!source_exists()),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Ok(false),
                 Err(error) if error.raw_os_error() != Some(libc::EXDEV) => return Ok(false),
                 Err(_) => {}
@@ -255,7 +385,7 @@ fn try_move_with(
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
-    Ok(status.is_ok_and(|status| status.success()) && !path_exists(source))
+    Ok(status.is_ok_and(|status| status.success()) && !source_exists())
 }
 
 #[cfg(test)]
@@ -265,7 +395,10 @@ mod tests {
     use std::io;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use super::{source_basename, try_move_with};
+    use super::{
+        is_current_directory_operand, source_basename, try_move_checked_with, try_move_with,
+    };
+    use std::os::unix::ffi::OsStrExt;
 
     static NEXT_TEST: AtomicUsize = AtomicUsize::new(0);
 
@@ -283,6 +416,74 @@ mod tests {
     fn basename_trims_all_trailing_slashes() {
         assert_eq!(source_basename(OsStr::new("dir///")), "dir");
         assert_eq!(source_basename(OsStr::new("/")), "");
+    }
+
+    #[test]
+    fn borrowed_basename_preserves_raw_bytes_without_copying() {
+        let source = OsStr::from_bytes(b"parent/raw\xff///");
+        let basename = source_basename(source);
+        assert_eq!(basename.as_bytes(), b"raw\xff");
+        assert_eq!(
+            basename.as_bytes().as_ptr(),
+            source.as_bytes()[7..].as_ptr()
+        );
+    }
+
+    #[test]
+    fn only_simple_current_directory_operands_use_the_shared_anchor() {
+        for source in [b"file".as_slice(), b"./file", b".hidden", b"./raw\xff"] {
+            let source = OsStr::from_bytes(source);
+            assert!(is_current_directory_operand(
+                source,
+                source_basename(source)
+            ));
+        }
+        for source in [
+            "",
+            ".",
+            "..",
+            "/",
+            "file/",
+            "dir/file",
+            "./dir/file",
+            "dir/../file",
+            "././file",
+            "/file",
+        ] {
+            let source = OsStr::new(source);
+            assert!(!is_current_directory_operand(
+                source,
+                source_basename(source)
+            ));
+        }
+    }
+
+    #[test]
+    fn reported_rename_success_still_requires_source_absence() {
+        let mut checked = false;
+        let result = try_move_checked_with(
+            std::path::Path::new("source"),
+            std::path::Path::new("destination"),
+            |_, _| Ok(()),
+            || true,
+        )
+        .unwrap();
+        assert!(!result);
+        let check = std::cell::Cell::new(false);
+        assert!(
+            try_move_checked_with(
+                std::path::Path::new("source"),
+                std::path::Path::new("destination"),
+                |_, _| Ok(()),
+                || {
+                    check.set(true);
+                    false
+                }
+            )
+            .unwrap()
+        );
+        checked |= check.get();
+        assert!(checked);
     }
 
     #[test]
