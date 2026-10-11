@@ -32,6 +32,10 @@ impl MountTable {
 
     pub fn mountpoint_for(&self, path: &Path) -> io::Result<PathBuf> {
         let location = canonical_location(path)?;
+        self.mountpoint_for_location(&location)
+    }
+
+    pub fn mountpoint_for_location(&self, location: &Path) -> io::Result<PathBuf> {
         self.mountpoints
             .iter()
             .rev()
@@ -40,18 +44,10 @@ impl MountTable {
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no containing mountpoint"))
     }
 
-    pub fn is_mountpoint(&self, path: &Path) -> io::Result<bool> {
-        let metadata = fs::symlink_metadata(path)?;
-        if metadata.file_type().is_symlink() {
-            return Ok(false);
-        }
-        let location = fs::canonicalize(path)?;
-        Ok(self.mountpoint_set.contains(&location))
-    }
-
     pub fn is_known_mountpoint(&self, absolute_path: &Path) -> bool {
         self.mountpoint_set.contains(absolute_path)
     }
+
     pub fn nested_mountpoints<'a>(&'a self, root: &'a Path) -> impl Iterator<Item = &'a Path> {
         self.mountpoints
             .iter()
@@ -62,6 +58,13 @@ impl MountTable {
 
 pub fn canonical_location(path: &Path) -> io::Result<PathBuf> {
     let metadata = fs::symlink_metadata(path)?;
+    canonical_location_with_metadata(path, &metadata)
+}
+
+pub fn canonical_location_with_metadata(
+    path: &Path,
+    metadata: &fs::Metadata,
+) -> io::Result<PathBuf> {
     if metadata.file_type().is_symlink() {
         let parent = path
             .parent()
@@ -129,9 +132,36 @@ pub fn rename_noreplace(source: &Path, destination: &Path) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
     use std::path::PathBuf;
 
-    use super::{MountTable, decode_mount_field, parse_mountpoint};
+    use super::{
+        MountTable, canonical_location, canonical_location_with_metadata, decode_mount_field,
+        parse_mountpoint,
+    };
+
+    #[test]
+    fn resolved_locations_keep_symlinks_on_their_containing_filesystem() {
+        let dir = std::env::temp_dir().join(format!("trash-location-test-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("file"), b"data").unwrap();
+        std::os::unix::fs::symlink("file", dir.join("link")).unwrap();
+        std::os::unix::fs::symlink("missing", dir.join("broken")).unwrap();
+        let canonical_dir = fs::canonicalize(&dir).unwrap();
+        let mounts = MountTable::load().unwrap();
+        for name in ["file", "link", "broken"] {
+            let path = dir.join(name);
+            let metadata = fs::symlink_metadata(&path).unwrap();
+            let location = canonical_location_with_metadata(&path, &metadata).unwrap();
+            assert_eq!(location, canonical_dir.join(name));
+            assert_eq!(location, canonical_location(&path).unwrap());
+            assert_eq!(
+                mounts.mountpoint_for(&path).unwrap(),
+                mounts.mountpoint_for_location(&location).unwrap()
+            );
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn nested_mounts_include_bind_mounts_but_not_sibling_prefixes() {

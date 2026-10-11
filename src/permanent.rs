@@ -4,13 +4,45 @@ use std::process::Command;
 pub const DELETE_BATCH_SIZE: usize = 4_096;
 
 pub fn remove_paths(paths: &[PathBuf]) -> bool {
-    remove_paths_with(paths, |batch| {
-        Command::new("/bin/rm")
-            .args(["--one-file-system", "-rf", "--"])
-            .args(batch)
-            .status()
-            .is_ok_and(|status| status.success())
-    })
+    remove_paths_with(paths, remove_batch)
+}
+
+pub fn remove_path_iter(paths: impl IntoIterator<Item = PathBuf>) -> bool {
+    remove_path_iter_with(paths, remove_batch)
+}
+
+fn remove_batch(batch: &[PathBuf]) -> bool {
+    Command::new("/bin/rm")
+        .args(["--one-file-system", "-rf", "--"])
+        .args(batch)
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+fn remove_path_iter_with(
+    paths: impl IntoIterator<Item = PathBuf>,
+    mut remove_batch: impl FnMut(&[PathBuf]) -> bool,
+) -> bool {
+    let mut succeeded = true;
+    let byte_budget = argument_byte_budget();
+    let mut batch = Vec::with_capacity(DELETE_BATCH_SIZE);
+    let mut bytes = 128;
+    for path in paths {
+        let path_bytes = path.as_os_str().as_encoded_bytes().len() + 1;
+        if !batch.is_empty()
+            && (batch.len() == DELETE_BATCH_SIZE || bytes + path_bytes > byte_budget)
+        {
+            succeeded &= remove_batch(&batch);
+            batch.clear();
+            bytes = 128;
+        }
+        bytes += path_bytes;
+        batch.push(path);
+    }
+    if !batch.is_empty() {
+        succeeded &= remove_batch(&batch);
+    }
+    succeeded
 }
 
 fn remove_paths_with(paths: &[PathBuf], mut remove_batch: impl FnMut(&[PathBuf]) -> bool) -> bool {
@@ -51,7 +83,49 @@ fn argument_byte_budget() -> usize {
 mod tests {
     use std::path::PathBuf;
 
-    use super::{DELETE_BATCH_SIZE, argument_byte_budget, remove_paths_with};
+    use super::{
+        DELETE_BATCH_SIZE, argument_byte_budget, remove_path_iter_with, remove_paths_with,
+    };
+
+    #[test]
+    fn iterator_gateway_preserves_slice_batches_and_continues_after_failure() {
+        for length in [0, 1, DELETE_BATCH_SIZE, DELETE_BATCH_SIZE + 1] {
+            let paths = (0..length)
+                .map(|index| PathBuf::from(format!("/trash/{index}-{}", "x".repeat(250))))
+                .collect::<Vec<_>>();
+            let mut expected = Vec::new();
+            let expected_status = remove_paths_with(&paths, |batch| {
+                expected.push(batch.to_vec());
+                expected.len() != 1
+            });
+            let mut actual = Vec::new();
+            let actual_status = remove_path_iter_with(paths, |batch| {
+                actual.push(batch.to_vec());
+                actual.len() != 1
+            });
+            assert_eq!(actual_status, expected_status);
+            assert_eq!(actual, expected);
+        }
+    }
+
+    #[test]
+    fn iterator_gateway_keeps_oversized_single_paths_and_byte_boundaries() {
+        let paths = (0..8)
+            .map(|index| PathBuf::from(format!("{}-{index}", "x".repeat(200_000))))
+            .collect::<Vec<_>>();
+        let mut expected = Vec::new();
+        assert!(remove_paths_with(&paths, |batch| {
+            expected.push(batch.to_vec());
+            true
+        }));
+        let mut actual = Vec::new();
+        assert!(remove_path_iter_with(paths, |batch| {
+            actual.push(batch.to_vec());
+            true
+        }));
+        assert_eq!(actual, expected);
+        assert!(actual.len() > 1);
+    }
 
     #[test]
     fn deletion_budget_leaves_argument_headroom() {

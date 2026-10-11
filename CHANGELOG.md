@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Reduced JSON write syscalls by buffering metadata and serializing each manifest
+  record into reusable storage, while still writing and flushing after every move.
+- Reused canonical source/root locations, metadata read buffers and traversal stacks;
+  kept mount checks, no-follow protections, metadata limits and hard-link accounting.
+- Stored app/unaffiliated cleanup selections as compact byte chunks, expanded paths
+  only in bounded deletion batches, and replaced multi-app prefix loops with exact
+  set lookups without changing confirmation counts or selection order.
+- Line-buffered largest-entry previews with explicit error-checked flushing, skipped
+  unused ancestry inspection for explicit cleanup, and expanded CLI flags lazily.
+- Added regressions for reusable buffers, large legacy metadata, complete JSON
+  validation, immediate manifest writes, byte/count batching, non-UTF-8 selection
+  names, symlink locations, per-candidate hard-link resets and preview flush failures.
 - Added `trash --clean-largest N` to permanently remove the largest top-level
   entries on the current filesystem, ranked by recursive allocated disk usage,
   with a path/size preview and counted typed confirmation. `--dry-run` previews

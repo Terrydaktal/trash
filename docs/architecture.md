@@ -22,6 +22,8 @@ parses untrusted command input cannot permanently delete data, and code that inv
 - `trash/cleanup/all.rs` streams direct entries through bounded deletion batches.
 - `trash/cleanup/apps.rs` performs one direct scan and exact app matching.
 - `trash/cleanup/paths.rs` canonicalizes and validates all requested paths first.
+- `trash/cleanup/selection.rs` snapshots direct entry names in compact byte chunks
+  and expands paths only for bounded permanent-deletion batches.
 - `trash/cleanup/unaffiliated.rs` selects unattributable direct entries, validates
   mount boundaries before confirmation, and preserves affiliated entries.
 - `trash/cleanup/largest/` separates strict recursive sizing and bounded top-N
@@ -33,7 +35,7 @@ parses untrusted command input cannot permanently delete data, and code that inv
 ## Move Pipeline
 
 `lib.rs` validates configuration before reading process ancestry for normal removal.
-An exact exception
+Explicit cleanup skips unused ancestry inspection. An exact exception
 replaces the current process with `/bin/rm` for normal removal requests only;
 explicit cleanup options always go through trash's CLI parser and safety checks.
 
@@ -49,7 +51,7 @@ All cleanup modes resolve the trash root from the current filesystem and validat
 before acquiring an exclusive lock.
 
 - Whole-root cleanup confirms once and streams direct non-control entries in batches.
-- App cleanup scans direct directories once, checks exact `(app)` prefixes,
+- App cleanup scans direct directories once, looks up exact `(app)` prefixes in a set,
   and parses `metadata.json` only for non-name matches.
 - Path cleanup canonicalizes parent directories without following final symlinks,
   validates every target, deduplicates paths, confirms, then deletes.
@@ -66,6 +68,24 @@ before acquiring an exclusive lock.
 
 Permanent removal is always `/bin/rm --one-file-system -rf -- PATH...`. Batches are
 limited to 4,096 paths and half of the platform `ARG_MAX`, capped at 1 MiB.
+
+## Resource Usage
+
+Manifest JSON is serialized into a reusable run-local buffer and written and flushed
+after each move. Metadata output is buffered and flushed before its atomic rename.
+Source metadata and canonical locations are shared by mount and trash-root checks;
+an active run retains its canonical root under its shared lock. Path cleanup reuses
+its root location while still validating root trust for every requested path.
+
+Metadata readers reuse their byte storage. App cleanup uses slice parsing for small
+files and an unlimited streaming fallback for large legacy records; audit attribution
+keeps its existing 1 MiB read limit and no-follow checks. App and unaffiliated cleanup
+retain the complete selection in 64 KiB name chunks before confirmation, then expand
+only a bounded batch of absolute paths. Directory stacks are reused between walks;
+largest-entry hard-link sets are reset per candidate and oversized capacity is freed.
+Audit hard-link accounting remains global. Selection previews are line-buffered and
+flushed before confirmation or deletion. The CLI expands combined flags lazily and
+borrows raw arguments during parsing without changing their recorded representation.
 
 ## Concurrency
 

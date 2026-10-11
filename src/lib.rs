@@ -46,12 +46,16 @@ fn run_inner() -> Result<u8, AppError> {
     }
 
     let config = Config::from_env()?;
-    let chain = ProcessChain::inspect(&config.exceptions);
-    if chain.must_bypass && !cli::requests_cleanup(&original) {
+    let chain = if cli::requests_cleanup(&original) {
+        ProcessChain::default()
+    } else {
+        ProcessChain::inspect(&config.exceptions)
+    };
+    if chain.must_bypass {
         return exec_real_rm(&original);
     }
 
-    let cli = Cli::parse(original.clone())?;
+    let cli = Cli::parse(&original)?;
     if cli.show_help {
         print!("{}", cli::help(&program));
         return Ok(0);

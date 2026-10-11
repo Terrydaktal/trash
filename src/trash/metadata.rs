@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufReader, Write};
+use std::io::{BufReader, BufWriter, Cursor, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
@@ -45,9 +45,11 @@ impl Metadata {
                 .create_new(true)
                 .mode(0o600)
                 .open(&temporary)?;
-            serde_json::to_writer_pretty(&mut file, self)?;
-            file.write_all(b"\n")?;
-            file.flush()?;
+            let mut writer = BufWriter::new(&mut file);
+            serde_json::to_writer_pretty(&mut writer, self)?;
+            writer.write_all(b"\n")?;
+            writer.flush()?;
+            drop(writer);
             fs::rename(&temporary, &target)
         })();
         if let Err(error) = result {
@@ -75,9 +77,11 @@ impl<'a> ManifestItem<'a> {
         }
     }
 
-    pub fn append_to(&self, file: &mut File) -> std::io::Result<()> {
-        serde_json::to_writer(&mut *file, self)?;
-        file.write_all(b"\n")?;
+    pub fn append_to(&self, file: &mut impl Write, bytes: &mut Vec<u8>) -> std::io::Result<()> {
+        bytes.clear();
+        serde_json::to_writer(&mut *bytes, self)?;
+        bytes.push(b'\n');
+        file.write_all(bytes)?;
         file.flush()
     }
 }
@@ -87,17 +91,44 @@ struct ScannedMetadata {
     invoked_by: String,
 }
 
-pub fn metadata_matches(path: &Path, applications: &std::collections::HashSet<String>) -> bool {
-    let Ok(file) = File::open(path) else {
-        return false;
-    };
-    let Ok(metadata) = serde_json::from_reader::<_, ScannedMetadata>(BufReader::new(file)) else {
-        return false;
-    };
-    metadata
-        .invoked_by
-        .split(" <- ")
-        .any(|name| applications.contains(name))
+#[derive(Default)]
+pub struct MetadataScanner {
+    bytes: Vec<u8>,
+}
+
+impl MetadataScanner {
+    pub fn matches(
+        &mut self,
+        path: &Path,
+        applications: &std::collections::HashSet<String>,
+    ) -> bool {
+        const SMALL_FILE_LIMIT: u64 = 64 * 1024;
+        let Ok(mut file) = File::open(path) else {
+            return false;
+        };
+        self.bytes.clear();
+        if (&mut file)
+            .take(SMALL_FILE_LIMIT + 1)
+            .read_to_end(&mut self.bytes)
+            .is_err()
+        {
+            return false;
+        }
+        let metadata = if self.bytes.len() as u64 <= SMALL_FILE_LIMIT {
+            serde_json::from_slice::<ScannedMetadata>(&self.bytes)
+        } else {
+            // Large legacy metadata remains unlimited; include the already-read prefix.
+            let reader = BufReader::new(Cursor::new(&self.bytes).chain(file));
+            serde_json::from_reader::<_, ScannedMetadata>(reader)
+        };
+        let Ok(metadata) = metadata else {
+            return false;
+        };
+        metadata
+            .invoked_by
+            .split(" <- ")
+            .any(|name| applications.contains(name))
+    }
 }
 
 pub fn random_suffix() -> Result<String> {
@@ -155,10 +186,15 @@ mod tests {
     use std::ffi::OsStr;
     use std::fs;
     use std::fs::OpenOptions;
+    use std::io::{self, Write};
     use std::os::unix::ffi::OsStrExt;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use super::{ManifestItem, Metadata, audit_string, metadata_matches};
+    use super::{ManifestItem, Metadata, MetadataScanner, audit_string};
+
+    fn metadata_matches(path: &std::path::Path, applications: &HashSet<String>) -> bool {
+        MetadataScanner::default().matches(path, applications)
+    }
 
     static NEXT_TEST: AtomicUsize = AtomicUsize::new(0);
 
@@ -197,6 +233,77 @@ mod tests {
     }
 
     #[test]
+    fn reusable_metadata_scanner_validates_small_and_unlimited_large_files() {
+        let dir = test_dir();
+        let path = dir.join("metadata.json");
+        let applications = HashSet::from(["agy".to_owned()]);
+        let mut scanner = MetadataScanner::default();
+        for padding in [0, 65_500, 65_536, 65_537, 1024 * 1024 + 1] {
+            let json = format!(
+                r#"{{"padding":"{}","invoked_by":"bash <- agy"}}"#,
+                "x".repeat(padding)
+            );
+            fs::write(&path, &json).unwrap();
+            assert!(scanner.matches(&path, &applications));
+            fs::write(&path, format!("{json} trailing garbage")).unwrap();
+            assert!(!scanner.matches(&path, &applications));
+        }
+        for json in ["", "{}", r#"{"invoked_by":"bash <- agy-other"}"#] {
+            fs::write(&path, json).unwrap();
+            assert!(!scanner.matches(&path, &applications));
+        }
+        fs::remove_file(&path).unwrap();
+        assert!(!scanner.matches(&path, &applications));
+        assert!(scanner.bytes.capacity() <= 256 * 1024);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn manifest_buffer_writes_and_flushes_each_complete_record_immediately() {
+        #[derive(Default)]
+        struct Writer {
+            bytes: Vec<u8>,
+            writes: usize,
+            flushes: usize,
+        }
+        impl Write for Writer {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.writes += 1;
+                self.bytes.extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                self.flushes += 1;
+                Ok(())
+            }
+        }
+        let mut writer = Writer::default();
+        let mut buffer = Vec::new();
+        for (index, name) in [
+            OsStr::new("newline\n'quoted'"),
+            OsStr::from_bytes(b"raw\xff"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            ManifestItem::new(name, OsStr::new("destination"))
+                .append_to(&mut writer, &mut buffer)
+                .unwrap();
+            assert_eq!(writer.writes, index + 1);
+            assert_eq!(writer.flushes, index + 1);
+            let records = writer
+                .bytes
+                .split(|byte| *byte == b'\n')
+                .filter(|line| !line.is_empty())
+                .collect::<Vec<_>>();
+            assert_eq!(records.len(), index + 1);
+            let record: serde_json::Value = serde_json::from_slice(records[index]).unwrap();
+            assert_eq!(record["source"], audit_string(name));
+            assert_eq!(record["destination"], "destination");
+        }
+    }
+
+    #[test]
     fn metadata_atomic_rename_failure_removes_temporary_file() {
         let dir = test_dir();
         fs::create_dir(dir.join("metadata.json")).unwrap();
@@ -216,7 +323,7 @@ mod tests {
     fn manifest_write_failure_is_reported() {
         let mut full = OpenOptions::new().write(true).open("/dev/full").unwrap();
         let item = ManifestItem::new(OsStr::new("source"), OsStr::new("destination"));
-        assert!(item.append_to(&mut full).is_err());
+        assert!(item.append_to(&mut full, &mut Vec::new()).is_err());
     }
 
     #[test]
@@ -229,7 +336,7 @@ mod tests {
 
         let mut full = OpenOptions::new().write(true).open("/dev/full").unwrap();
         let item = ManifestItem::new(source.as_os_str(), destination.as_os_str());
-        assert!(item.append_to(&mut full).is_err());
+        assert!(item.append_to(&mut full, &mut Vec::new()).is_err());
         assert!(!source.exists());
         assert_eq!(fs::read(&destination).unwrap(), b"recoverable");
         fs::remove_dir_all(dir).unwrap();

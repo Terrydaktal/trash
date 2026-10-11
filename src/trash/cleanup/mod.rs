@@ -2,6 +2,7 @@ mod all;
 mod apps;
 mod largest;
 mod paths;
+mod selection;
 mod unaffiliated;
 
 pub use all::clean_all;

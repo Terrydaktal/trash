@@ -1,6 +1,6 @@
 mod scan;
 
-use std::io::{self, Write};
+use std::io::{self, LineWriter, Write};
 use std::path::Path;
 
 use crate::config::Config;
@@ -72,6 +72,7 @@ fn print_selection(
     selected: &[scan::Entry],
     dry_run: bool,
 ) -> io::Result<()> {
+    let mut output = LineWriter::new(output);
     writeln!(
         output,
         "Largest entries in {root:?} (allocated disk usage):"
@@ -128,5 +129,44 @@ mod tests {
     fn preview_propagates_output_failures() {
         let mut output = &mut [][..];
         assert!(print_selection(&mut output, Path::new("/trash"), &[], false).is_err());
+    }
+
+    #[test]
+    fn preview_coalesces_lines_and_reports_flush_failure() {
+        #[derive(Default)]
+        struct Writer {
+            bytes: Vec<u8>,
+            writes: usize,
+            fail_flush: bool,
+        }
+        impl std::io::Write for Writer {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.writes += 1;
+                self.bytes.extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                if self.fail_flush {
+                    Err(std::io::Error::other("flush failed"))
+                } else {
+                    Ok(())
+                }
+            }
+        }
+        let selected = (0..10)
+            .map(|index| Entry {
+                disk_bytes: 512,
+                path: format!("/trash/item-{index}").into(),
+            })
+            .collect::<Vec<_>>();
+        let mut output = Writer::default();
+        print_selection(&mut output, Path::new("/trash"), &selected, true).unwrap();
+        assert_eq!(output.writes, 14);
+        assert_eq!(
+            output.bytes.iter().filter(|byte| **byte == b'\n').count(),
+            14
+        );
+        output.fail_flush = true;
+        assert!(print_selection(&mut output, Path::new("/trash"), &selected, true).is_err());
     }
 }

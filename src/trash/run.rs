@@ -13,7 +13,9 @@ use super::root;
 pub struct Run {
     pub run_dir: PathBuf,
     pub payload_dir: PathBuf,
+    pub canonical_root: PathBuf,
     manifest: File,
+    record_buffer: Vec<u8>,
     _lock: TrashLock,
 }
 
@@ -26,6 +28,12 @@ impl Run {
     ) -> Result<Self> {
         let root = root::ensure(config, mountpoint)?;
         let lock = TrashLock::acquire(&root.path, LockMode::Shared)?;
+        let canonical_root = fs::canonicalize(&root.path).map_err(|error| {
+            AppError::operation(format!(
+                "rm: cannot resolve trash root '{}': {error}",
+                root.path.display()
+            ))
+        })?;
         let run_dir = create_unique_run_dir(&root.path, run_name)?;
         let payload_dir = run_dir.join("payload");
         let setup = (|| {
@@ -35,11 +43,12 @@ impl Run {
             metadata
                 .write_atomic(&run_dir)
                 .map_err(|error| std::io::Error::other(error.message))?;
-            OpenOptions::new()
+            let manifest = OpenOptions::new()
                 .append(true)
                 .create_new(true)
                 .mode(0o600)
-                .open(run_dir.join("items.jsonl"))
+                .open(run_dir.join("items.jsonl"))?;
+            Ok::<_, std::io::Error>(manifest)
         })();
         let manifest = match setup {
             Ok(manifest) => manifest,
@@ -54,14 +63,16 @@ impl Run {
         Ok(Self {
             run_dir,
             payload_dir,
+            canonical_root,
             manifest,
+            record_buffer: Vec::new(),
             _lock: lock,
         })
     }
 
     pub fn record(&mut self, source: &Path, destination: &Path) -> Result<()> {
         ManifestItem::new(source.as_os_str(), destination.as_os_str())
-            .append_to(&mut self.manifest)
+            .append_to(&mut self.manifest, &mut self.record_buffer)
             .map_err(|_| {
                 AppError::operation(format!(
                     "rm: warning: moved '{}' but could not update '{}/items.jsonl'",

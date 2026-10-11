@@ -12,7 +12,7 @@ use crate::cli::{Cli, InteractiveMode};
 use crate::config::Config;
 use crate::error::{AppError, Result};
 use crate::permanent;
-use crate::platform::{MountTable, canonical_location, rename_noreplace};
+use crate::platform::{MountTable, canonical_location_with_metadata, rename_noreplace};
 use crate::ui;
 
 use super::metadata::Metadata;
@@ -84,21 +84,33 @@ impl<'a> TrashSession<'a> {
             return Ok(());
         }
 
-        let mountpoint = self.mounts.mountpoint_for(source).map_err(|_| {
+        let location = canonical_location_with_metadata(source, &metadata).map_err(|_| {
             AppError::operation(format!(
                 "rm: cannot remove '{}': failed to determine mountpoint",
                 source.display()
             ))
         })?;
-        if !metadata.file_type().is_symlink() && self.mounts.is_mountpoint(source).unwrap_or(false)
-        {
+        let mountpoint = self
+            .mounts
+            .mountpoint_for_location(&location)
+            .map_err(|_| {
+                AppError::operation(format!(
+                    "rm: cannot remove '{}': failed to determine mountpoint",
+                    source.display()
+                ))
+            })?;
+        if !metadata.file_type().is_symlink() && self.mounts.is_known_mountpoint(&location) {
             return Err(AppError::operation(format!(
                 "rm: refusing to trash filesystem mountpoint '{}' (mounted at '{}')",
                 source.display(),
                 mountpoint.display()
             )));
         }
-        if is_inside_root(self.config, source, &mountpoint) {
+        let inside_root = self.runs.get(&mountpoint).map_or_else(
+            || is_inside_root(self.config, &location, &mountpoint),
+            |run| location.starts_with(&run.canonical_root),
+        );
+        if inside_root {
             let expected_root = root::root_path(self.config, &mountpoint);
             return Err(AppError::operation(format!(
                 "rm: refusing to trash path inside the trash root '{}' (root '{}')",
@@ -175,7 +187,6 @@ impl<'a> TrashSession<'a> {
 
 fn is_inside_root(config: &Config, source: &Path, mountpoint: &Path) -> bool {
     let expected = root::root_path(config, mountpoint);
-    let source = canonical_location(source).ok();
     let root = if expected.exists() {
         fs::canonicalize(&expected).ok()
     } else {
@@ -184,7 +195,7 @@ fn is_inside_root(config: &Config, source: &Path, mountpoint: &Path) -> bool {
             .and_then(|parent| fs::canonicalize(parent).ok())
             .and_then(|parent| expected.file_name().map(|name| parent.join(name)))
     };
-    matches!((source, root), (Some(source), Some(root)) if source == root || source.starts_with(&root))
+    root.is_some_and(|root| source.starts_with(root))
 }
 
 fn source_basename(source: &OsStr) -> OsString {

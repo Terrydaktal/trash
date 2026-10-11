@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
 
@@ -20,10 +21,6 @@ pub fn clean_apps(
 ) -> Result<()> {
     let app_list = applications.join(" ");
     let requested = applications.iter().cloned().collect::<HashSet<_>>();
-    let name_prefixes = applications
-        .iter()
-        .map(|application| format!("({application})").into_bytes())
-        .collect::<Vec<_>>();
     let cwd = std::env::current_dir().map_err(|_| {
         AppError::operation("rm: cannot clean trash: failed to determine current directory")
     })?;
@@ -38,7 +35,8 @@ pub fn clean_apps(
     };
     let _lock = TrashLock::acquire(&root.path, LockMode::Exclusive)?;
 
-    let mut matches = Vec::new();
+    let mut matches = super::selection::Selection::default();
+    let mut scanner = metadata::MetadataScanner::default();
     let entries = fs::read_dir(&root.path).map_err(|error| {
         AppError::operation(format!(
             "rm: cannot clean trash entries for apps '{app_list}': scan failed: {error}"
@@ -60,9 +58,7 @@ pub fn clean_apps(
         }
         let path = entry.path();
         let name = entry.file_name();
-        let name_match = name_prefixes
-            .iter()
-            .any(|prefix| name.as_bytes().starts_with(prefix));
+        let name_match = name_matches(&name, &requested);
         let metadata_match = if name_match {
             false
         } else {
@@ -70,7 +66,7 @@ pub fn clean_apps(
             fs::symlink_metadata(&metadata_path)
                 .map(|value| value.is_file() && !value.file_type().is_symlink())
                 .unwrap_or(false)
-                && metadata::metadata_matches(&metadata_path, &requested)
+                && scanner.matches(&metadata_path, &requested)
         };
         if name_match || metadata_match {
             if mounts.is_known_mountpoint(&path) {
@@ -79,7 +75,7 @@ pub fn clean_apps(
                     path.display()
                 )));
             }
-            matches.push(path);
+            matches.push(&name);
         }
     }
 
@@ -94,10 +90,39 @@ pub fn clean_apps(
         ),
         &app_list,
     )?;
-    if !permanent::remove_paths(&matches) {
+    if !permanent::remove_path_iter(matches.paths(&root.path)) {
         return Err(AppError::operation(format!(
             "rm: cannot clean trash entries for apps '{app_list}': deletion failed"
         )));
     }
     Ok(())
+}
+
+fn name_matches(name: &OsStr, requested: &HashSet<String>) -> bool {
+    let Some(rest) = name.as_bytes().strip_prefix(b"(") else {
+        return false;
+    };
+    let Some(end) = rest.iter().position(|byte| *byte == b')') else {
+        return false;
+    };
+    std::str::from_utf8(&rest[..end]).is_ok_and(|application| requested.contains(application))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::name_matches;
+    use std::collections::HashSet;
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    #[test]
+    fn application_prefix_lookup_is_exact_and_ignores_suffix_encoding() {
+        let requested = HashSet::from(["par".to_owned(), "agy".to_owned(), "unknown".to_owned()]);
+        for name in [b"(par)run".as_slice(), b"(agy)\xff", b"(unknown)run"] {
+            assert!(name_matches(OsStr::from_bytes(name), &requested));
+        }
+        for name in [b"(paru)run".as_slice(), b"(par", b"(\xff)run", b"par"] {
+            assert!(!name_matches(OsStr::from_bytes(name), &requested));
+        }
+    }
 }

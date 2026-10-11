@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::ffi::OsStrExt;
 
 use crate::config::is_safe_name;
 use crate::error::{AppError, Result};
@@ -49,7 +49,7 @@ pub struct Cli {
 }
 
 impl Cli {
-    pub fn parse(arguments: Vec<OsString>) -> Result<Self> {
+    pub fn parse(arguments: impl IntoIterator<Item = impl AsRef<OsStr>>) -> Result<Self> {
         let arguments = unpack_combined_options(arguments);
         let mut cli = Self {
             force: false,
@@ -68,9 +68,9 @@ impl Cli {
         let mut clean_app_mode = false;
         let mut after_options = false;
 
-        let mut arguments = arguments.into_iter();
+        let mut arguments = arguments;
         while let Some(argument) = arguments.next() {
-            let argument = argument.as_os_str();
+            let argument = argument.as_ref();
             if after_options {
                 push_operand(&mut cli, clean_app_mode, argument)?;
                 continue;
@@ -225,22 +225,61 @@ fn deduplicate(values: &mut Vec<String>) {
     values.retain(|value| seen.insert(value.clone()));
 }
 
-fn unpack_combined_options(arguments: Vec<OsString>) -> Vec<OsString> {
-    let mut unpacked = Vec::with_capacity(arguments.len());
-    for argument in arguments {
-        let bytes = argument.as_bytes();
-        if bytes.len() >= 3 && bytes[0] == b'-' && bytes[1..].iter().all(u8::is_ascii_alphanumeric)
-        {
-            unpacked.extend(
-                bytes[1..]
-                    .iter()
-                    .map(|byte| OsString::from_vec(vec![b'-', *byte])),
-            );
-        } else {
-            unpacked.push(argument);
+enum Argument<T> {
+    Original(T),
+    Short([u8; 2]),
+}
+
+impl<T: AsRef<OsStr>> AsRef<OsStr> for Argument<T> {
+    fn as_ref(&self) -> &OsStr {
+        match self {
+            Self::Original(argument) => argument.as_ref(),
+            Self::Short(bytes) => OsStr::from_bytes(bytes),
         }
     }
-    unpacked
+}
+
+struct CombinedOptions<I: Iterator> {
+    arguments: I,
+    combined: Option<(I::Item, usize)>,
+}
+
+impl<I: Iterator> Iterator for CombinedOptions<I>
+where
+    I::Item: AsRef<OsStr>,
+{
+    type Item = Argument<I::Item>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if let Some((argument, index)) = self.combined.as_mut() {
+            let bytes = argument.as_ref().as_bytes();
+            let option = Argument::Short([b'-', bytes[*index]]);
+            *index += 1;
+            if *index == bytes.len() {
+                self.combined = None;
+            }
+            return Some(option);
+        }
+        let argument = self.arguments.next()?;
+        let bytes = argument.as_ref().as_bytes();
+        if bytes.len() >= 3 && bytes[0] == b'-' && bytes[1..].iter().all(u8::is_ascii_alphanumeric)
+        {
+            let option = Argument::Short([b'-', bytes[1]]);
+            self.combined = Some((argument, 2));
+            Some(option)
+        } else {
+            Some(Argument::Original(argument))
+        }
+    }
+}
+
+fn unpack_combined_options<T: AsRef<OsStr>>(
+    arguments: impl IntoIterator<Item = T>,
+) -> impl Iterator<Item = Argument<T>> {
+    CombinedOptions {
+        arguments: arguments.into_iter(),
+        combined: None,
+    }
 }
 
 pub fn help(program: &str) -> String {
@@ -593,6 +632,33 @@ mod tests {
     fn combined_tokens_are_unpacked_before_end_of_options() {
         let cli = Cli::parse(args(&["--", "-rf"])).unwrap();
         assert_eq!(cli.operands, args(&["-r", "-f"]));
+    }
+
+    #[test]
+    fn borrowed_arguments_preserve_raw_bytes_and_combined_option_semantics() {
+        let arguments = vec![
+            OsString::from("-rf"),
+            OsString::from("--"),
+            OsString::from("-vi"),
+            OsString::from_vec(b"raw\xff".to_vec()),
+        ];
+        let original = arguments.clone();
+        let cli = Cli::parse(&arguments).unwrap();
+        assert!(cli.force && cli.recursive);
+        assert!(!cli.verbose);
+        assert_eq!(
+            cli.operands,
+            vec![
+                OsString::from("-v"),
+                OsString::from("-i"),
+                arguments[3].clone()
+            ]
+        );
+        assert_eq!(arguments, original);
+        let arguments = args(&["--clean-largest", "10", "--dry-run"]);
+        let cli = Cli::parse(&arguments).unwrap();
+        assert_eq!(cli.clean_largest, Some(10));
+        assert!(cli.dry_run);
     }
 
     #[test]

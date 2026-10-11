@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use crate::config::Config;
 use crate::error::{AppError, Result};
 use crate::permanent;
-use crate::platform::MountTable;
+use crate::platform::{MountTable, canonical_location_with_metadata};
 use crate::ui;
 
 use super::super::locking::{LockMode, TrashLock};
@@ -24,6 +24,7 @@ pub fn clean_paths(
     let mut seen = HashSet::new();
     let mut batch_mountpoint: Option<PathBuf> = None;
     let mut trusted_root = None;
+    let mut root_location = None;
 
     for requested in requested_paths {
         let path = trim_trailing_slashes(requested);
@@ -46,7 +47,7 @@ pub fn clean_paths(
             ))
         })?;
         let target = parent.join(&basename);
-        let mountpoint = mounts.mountpoint_for(&parent).map_err(|_| {
+        let mountpoint = mounts.mountpoint_for_location(&parent).map_err(|_| {
             AppError::operation(format!(
                 "rm: cannot clean '{}': failed to determine mountpoint",
                 Path::new(requested).display()
@@ -63,13 +64,16 @@ pub fn clean_paths(
         batch_mountpoint = Some(mountpoint.clone());
 
         let root = root::require_existing(config, &mountpoint)?;
-        let canonical_root = fs::canonicalize(&root.path).map_err(|_| {
-            AppError::operation(format!(
-                "rm: cannot resolve trash root '{}'",
-                root.path.display()
-            ))
-        })?;
-        if target == canonical_root {
+        if root_location.is_none() {
+            root_location = Some(fs::canonicalize(&root.path).map_err(|_| {
+                AppError::operation(format!(
+                    "rm: cannot resolve trash root '{}'",
+                    root.path.display()
+                ))
+            })?);
+        }
+        let canonical_root = root_location.as_ref().expect("validated root was resolved");
+        if target == *canonical_root {
             return Err(AppError::operation(format!(
                 "rm: refusing to clean the trash root itself '{}'",
                 target.display()
@@ -83,7 +87,7 @@ pub fn clean_paths(
                 target.display()
             )));
         }
-        if !target.starts_with(&canonical_root) {
+        if !target.starts_with(canonical_root) {
             return Err(AppError::operation(format!(
                 "rm: refusing cleanup path outside trusted trash root '{}'",
                 target.display()
@@ -91,14 +95,23 @@ pub fn clean_paths(
         }
 
         match fs::symlink_metadata(&target) {
-            Ok(_) => {
-                let target_mountpoint = mounts.mountpoint_for(&target).map_err(|_| {
-                    AppError::operation(format!(
-                        "rm: cannot clean '{}': failed to determine target mountpoint",
-                        target.display()
-                    ))
-                })?;
-                if target_mountpoint != mountpoint || mounts.is_mountpoint(&target).unwrap_or(false)
+            Ok(metadata) => {
+                let location =
+                    canonical_location_with_metadata(&target, &metadata).map_err(|_| {
+                        AppError::operation(format!(
+                            "rm: cannot clean '{}': failed to determine target mountpoint",
+                            target.display()
+                        ))
+                    })?;
+                let target_mountpoint =
+                    mounts.mountpoint_for_location(&location).map_err(|_| {
+                        AppError::operation(format!(
+                            "rm: cannot clean '{}': failed to determine target mountpoint",
+                            target.display()
+                        ))
+                    })?;
+                if target_mountpoint != mountpoint
+                    || (!metadata.file_type().is_symlink() && mounts.is_known_mountpoint(&location))
                 {
                     return Err(AppError::operation(format!(
                         "rm: refusing to clean nested filesystem target '{}'",

@@ -40,7 +40,7 @@ pub fn clean_unaffiliated(config: &Config, mounts: &MountTable, force: bool) -> 
             root.path.display()
         ))
     };
-    let mut targets = Vec::new();
+    let mut targets = super::selection::Selection::default();
     let mut metadata_reader = attribution::MetadataReader::default();
     for entry in fs::read_dir(&root.path).map_err(scan_error)? {
         let entry = entry.map_err(scan_error)?;
@@ -78,7 +78,7 @@ pub fn clean_unaffiliated(config: &Config, mounts: &MountTable, force: bool) -> 
                 path.display()
             )));
         }
-        targets.push(path);
+        targets.push(&entry.file_name());
     }
     if targets.is_empty() {
         return Ok(());
@@ -93,7 +93,7 @@ pub fn clean_unaffiliated(config: &Config, mounts: &MountTable, force: bool) -> 
         ),
         &expected,
     )?;
-    if !permanent::remove_paths(&targets) {
+    if !permanent::remove_path_iter(targets.paths(&root.path)) {
         return Err(AppError::operation(
             "rm: cannot clean one or more unaffiliated trash entries: deletion failed",
         ));
