@@ -14,7 +14,8 @@ is retained only as a behavioral reference.
 - Refuses filesystem mountpoints and paths already inside a trash root.
 - Creates collision-safe, private run directories grouped by command invocation.
 - Records `metadata.json` and append-only `items.jsonl` audit data.
-- Supports exact-path, whole-root, exact-application, and unaffiliated cleanup.
+- Supports exact-path, whole-root, exact-application, unaffiliated, and largest-entry
+  cleanup, with a non-destructive preview for largest-entry selection.
 - Reports application file/folder counts and disk usage with `trash --audit`,
   including unaffiliated folders moved into trash manually.
 - Scans application cleanup in one native directory pass and reads metadata only
@@ -58,12 +59,14 @@ is retained only as a behavioral reference.
 |       |-- run.rs              # Private run creation and lifecycle
 |       |-- move_item.rs        # Target validation and atomic movement
 |       `-- cleanup/            # Whole-root, app, exact-path, unaffiliated cleanup
+|           `-- largest/        # Bounded top-N ranking and permanent cleanup/preview
 |-- tests/
 |   |-- report.rs               # Reporting CLI, attribution, counts, and size tests
 |   |-- e2e.sh                  # Namespace test dependency check and runner
 |   |-- e2e/
 |   |   |-- namespace.sh        # Filesystem, CLI, locking, and failure regressions
 |   |   |-- unaffiliated.sh     # Unaffiliated selection, confirmation, safety tests
+|   |   |-- largest.sh          # Size ranking, previews, mounts, and cleanup tests
 |   |   `-- ownership.sh        # Subordinate-ID root/non-root ownership regressions
 |   `-- scale.sh                # 100,000/500,000-entry cleanup regressions
 `-- .github/workflows/ci.yml    # Formatting, lint, unit, and end-to-end CI
@@ -128,6 +131,7 @@ trash --clean
 trash -f --clean '/trash/(agy)run/payload/file.txt'
 trash -f --clean-app agy codex
 trash --clean-unaffiliated
+trash --clean-largest 10 --dry-run
 trash --help
 trash --audit /trash
 ```
@@ -216,6 +220,45 @@ operation before any deletion. Unlike the descriptive audit, cleanup also aborts
 if metadata needed for attribution cannot be read due to permissions or I/O errors;
 it never treats those errors as permission to delete. Missing, blank, malformed,
 oversized, and non-regular metadata use the audit's normal fallback rules.
+
+## Largest-Entry Cleanup
+
+```bash
+trash --clean-largest 10 --dry-run  # Preview the ten largest top-level entries
+trash --clean-largest 10            # List them, confirm, then permanently delete
+trash -f --clean-largest 10         # Same deletion, without confirmation
+```
+
+The command uses the current working directory's filesystem trash. Every direct
+run folder or loose file, directory, or symlink is one entry. Entire run folders
+are selected, not individual files inside their `payload/`. Both affiliated and
+unaffiliated entries, including hidden entries, are eligible; `.trash.lock` and
+`.trash-root` are always preserved. No paths, application filters, or other cleanup
+modes can be combined with this command. `N` must be a positive integer;
+`--clean-largest=N` also works. When fewer than N entries exist, it selects them all.
+A missing or empty trash root succeeds without prompting.
+
+Ranking uses recursive allocated disk usage (`st_blocks * 512`), like the audit's
+`Disk` column, not apparent file length. This prevents a huge sparse file from
+outranking genuinely large allocated data. Directory and metadata storage counts
+toward each run. Hard links are counted once within each candidate, independently
+across candidates, so shared data can contribute to more than one entry's ranking.
+Reflinks and links outside the selected entries can also reduce the space actually
+freed. Equal-sized entries are ordered by pathname bytes for repeatable selection.
+
+Selected paths and human-readable/exact sizes are printed to stderr. Real cleanup
+requires typing `DELETE N LARGEST`, using the actual selected count. `-f` skips only
+confirmation. `--dry-run` is available only with `--clean-largest` and never deletes,
+even if `-f` is also supplied; it uses an existing shared lock read-only and never
+creates a lock. Real cleanup holds an exclusive lock throughout scanning,
+confirmation, and deletion. A preview can become outdated if moves or manual
+changes occur; a later deletion command scans again.
+
+The scan visits all contents without opening regular file contents, following
+symlinks, or crossing mounted filesystems. Any read/stat error or nested mount,
+including a same-device bind mount, aborts before deletion rather than using an
+incomplete ranking. It retains only the best N candidates, current directory
+branch, and current entry's multiply-linked inode identities, not every path.
 
 ## Configuration
 

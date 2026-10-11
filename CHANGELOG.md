@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Added `trash --clean-largest N` to permanently remove the largest top-level
+  entries on the current filesystem, ranked by recursive allocated disk usage,
+  with a path/size preview and counted typed confirmation. `--dry-run` previews
+  without deletion, including when combined with `-f`.
+- Largest-entry selection retains only the top N candidates, deduplicates hard
+  links within each entry, uses deterministic pathname tie-breaking, protects
+  control files and symlink targets, and aborts on incomplete scans or nested mounts.
 - Added `trash --clean-unaffiliated [-f]` to permanently remove loose and
   unattributable entries on the current filesystem using the audit's shared rules,
   with counted typed confirmation and no metadata reads for valid app prefixes.

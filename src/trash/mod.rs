@@ -28,6 +28,10 @@ pub fn execute(
     original: Vec<OsString>,
 ) -> Result<u8> {
     let mounts = MountTable::load()?;
+    if let Some(count) = cli.clean_largest {
+        cleanup::clean_largest(&config, &mounts, cli.force, count, cli.dry_run)?;
+        return Ok(0);
+    }
     if cli.clean_unaffiliated {
         cleanup::clean_unaffiliated(&config, &mounts, cli.force)?;
         return Ok(0);

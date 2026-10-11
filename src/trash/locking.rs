@@ -19,6 +19,17 @@ pub struct TrashLock {
 }
 
 impl TrashLock {
+    pub fn read_only(root: &Path) -> Result<Option<Self>> {
+        read_lock(root)
+            .map(|file| file.map(|file| Self { _file: file }))
+            .map_err(|error| {
+                AppError::operation(format!(
+                    "rm: cannot acquire read-only trash lock in {:?}: {error}",
+                    root
+                ))
+            })
+    }
+
     pub fn acquire(root: &Path, mode: LockMode) -> Result<Self> {
         let path = root.join(".trash.lock");
         if fs::symlink_metadata(&path)

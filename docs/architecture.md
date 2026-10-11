@@ -24,6 +24,8 @@ parses untrusted command input cannot permanently delete data, and code that inv
 - `trash/cleanup/paths.rs` canonicalizes and validates all requested paths first.
 - `trash/cleanup/unaffiliated.rs` selects unattributable direct entries, validates
   mount boundaries before confirmation, and preserves affiliated entries.
+- `trash/cleanup/largest/` separates strict recursive sizing and bounded top-N
+  selection from preview output, typed confirmation, and permanent deletion.
 - `permanent.rs` is the single normal cleanup gateway to `/bin/rm`.
 - `report/` handles `--audit` arguments, command output, and counting. `lib.rs`
   selects this read-only mode before rm exception dispatch.
@@ -56,6 +58,12 @@ before acquiring an exclusive lock.
   errors. It builds a set of top-level entries containing mounts from mountinfo,
   so even deeply nested same-device bind mounts are protected without walking
   payload trees. All targets are selected before confirmation or deletion.
+- Largest-entry cleanup sizes every entry using allocated blocks and per-entry
+  hardlink deduplication, retaining only N candidates in a heap. Ties use pathname
+  order. Any scan error or nested mount aborts before confirmation or deletion.
+  Its dry run uses the same selector under a read-only existing shared lock and
+  never invokes the permanent-removal gateway, even when `--force` is present.
+
 Permanent removal is always `/bin/rm --one-file-system -rf -- PATH...`. Batches are
 limited to 4,096 paths and half of the platform `ARG_MAX`, capped at 1 MiB.
 

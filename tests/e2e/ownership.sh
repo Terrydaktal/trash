@@ -126,5 +126,28 @@ set -e
 check unaffiliated_permanent_deletion_failure_returns_nonzero test "$status" -eq 1
 check unaffiliated_permanent_deletion_failure_preserves_protected_file test -f /tmp/trash/deletion-denied/file
 
+mkdir -m 0700 /tmp/trash/largest-unreadable
+printf hidden >/tmp/trash/largest-unreadable/hidden-file
+printf candidate >/tmp/trash/largest-readable
+set +e
+setpriv --reuid=1000 --regid=1000 --clear-groups "$tool" --clean-largest 99 -f >/tmp/largest-permission.out 2>/tmp/largest-permission.err
+status=$?
+set -e
+check largest_incomplete_scan_fails_closed test "$status" -eq 1
+check largest_incomplete_scan_preserves_readable_candidate test -f /tmp/trash/largest-readable
+check largest_incomplete_scan_preserves_unreadable_directory test -f /tmp/trash/largest-unreadable/hidden-file
+set +e
+setpriv --reuid=1000 --regid=1000 --clear-groups "$tool" --clean-largest 99 --dry-run >/tmp/largest-permission.out 2>/tmp/largest-permission.err
+status=$?
+set -e
+check largest_preview_reports_incomplete_scan test "$status" -eq 1
+/bin/rm -rf -- /tmp/trash/largest-unreadable
+set +e
+setpriv --reuid=1000 --regid=1000 --clear-groups "$tool" --clean-largest 99 -f >/tmp/largest-permission.out 2>/tmp/largest-permission.err
+status=$?
+set -e
+check largest_permanent_deletion_failure_returns_nonzero test "$status" -eq 1
+check largest_permanent_deletion_failure_preserves_protected_file test -f /tmp/trash/deletion-denied/file
+
 printf 'OWNERSHIP_RESULT pass=%s fail=%s\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

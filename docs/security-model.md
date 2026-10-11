@@ -38,6 +38,10 @@ that cleanup before any deletion; they are not treated as missing attribution.
 11. Unaffiliated cleanup validates its full selection before deletion, including
     nested same-device bind mounts, and requires counted typed confirmation unless
     `--force` is explicitly supplied.
+12. Largest-entry cleanup requires a complete size scan with no nested mounts,
+    displays selected paths and sizes, and obtains counted confirmation unless
+    forced. `--dry-run` never deletes and does not create or write a lock.
+
 ## Permanent Deletion Boundary
 
 Only two paths deliberately execute `/bin/rm`:

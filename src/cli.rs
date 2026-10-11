@@ -19,8 +19,9 @@ pub fn requests_cleanup(arguments: &[OsString]) -> bool {
         .any(|argument| {
             matches!(
                 argument.as_bytes(),
-                b"--clean" | b"--clean-app" | b"--clean-unaffiliated"
+                b"--clean" | b"--clean-app" | b"--clean-unaffiliated" | b"--clean-largest"
             ) || argument.as_bytes().starts_with(b"--clean-app=")
+                || argument.as_bytes().starts_with(b"--clean-largest=")
         })
 }
 
@@ -39,6 +40,8 @@ pub struct Cli {
     pub verbose: bool,
     pub clean: bool,
     pub clean_unaffiliated: bool,
+    pub clean_largest: Option<usize>,
+    pub dry_run: bool,
     pub clean_apps: Vec<String>,
     pub show_help: bool,
     pub show_version: bool,
@@ -55,6 +58,8 @@ impl Cli {
             verbose: false,
             clean: false,
             clean_unaffiliated: false,
+            clean_largest: None,
+            dry_run: false,
             clean_apps: Vec::new(),
             show_help: false,
             show_version: false,
@@ -63,7 +68,8 @@ impl Cli {
         let mut clean_app_mode = false;
         let mut after_options = false;
 
-        for argument in arguments {
+        let mut arguments = arguments.into_iter();
+        while let Some(argument) = arguments.next() {
             let argument = argument.as_os_str();
             if after_options {
                 push_operand(&mut cli, clean_app_mode, argument)?;
@@ -94,6 +100,19 @@ impl Cli {
                 }
                 b"--clean" => cli.clean = true,
                 b"--clean-unaffiliated" => cli.clean_unaffiliated = true,
+                b"--dry-run" => cli.dry_run = true,
+                b"--clean-largest" => {
+                    let value = arguments.next().ok_or_else(|| {
+                        AppError::usage("rm: --clean-largest requires a positive entry count")
+                    })?;
+                    set_largest_count(&mut cli, value.as_ref())?;
+                }
+                _ if bytes.starts_with(b"--clean-largest=") => {
+                    set_largest_count(
+                        &mut cli,
+                        OsStr::from_bytes(&bytes[b"--clean-largest=".len()..]),
+                    )?;
+                }
                 b"--clean-app" => clean_app_mode = true,
                 _ if bytes.starts_with(b"--clean-app=") => {
                     clean_app_mode = true;
@@ -115,6 +134,19 @@ impl Cli {
             }
         }
 
+        if cli.clean_largest.is_some() && (cli.clean || cli.clean_unaffiliated || clean_app_mode) {
+            return Err(AppError::usage(
+                "rm: cannot combine --clean-largest with other cleanup modes",
+            ));
+        }
+        if cli.clean_largest.is_some() && !cli.operands.is_empty() {
+            return Err(AppError::usage(
+                "rm: --clean-largest takes only a count, not paths or apps; it uses the current filesystem's trash",
+            ));
+        }
+        if cli.dry_run && cli.clean_largest.is_none() {
+            return Err(AppError::usage("rm: --dry-run requires --clean-largest"));
+        }
         if cli.clean && clean_app_mode {
             return Err(AppError::usage(
                 "rm: cannot combine --clean and --clean-app",
@@ -140,8 +172,27 @@ impl Cli {
     }
 
     pub fn is_cleanup(&self) -> bool {
-        self.clean || self.clean_unaffiliated || !self.clean_apps.is_empty()
+        self.clean
+            || self.clean_unaffiliated
+            || self.clean_largest.is_some()
+            || !self.clean_apps.is_empty()
     }
+}
+
+fn set_largest_count(cli: &mut Cli, value: &OsStr) -> Result<()> {
+    if cli.clean_largest.is_some() {
+        return Err(AppError::usage(
+            "rm: --clean-largest may only be supplied once",
+        ));
+    }
+    let count = value
+        .to_str()
+        .filter(|text| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit()))
+        .and_then(|text| text.parse::<usize>().ok())
+        .filter(|count| *count > 0)
+        .ok_or_else(|| AppError::usage("rm: --clean-largest requires a positive entry count"))?;
+    cli.clean_largest = Some(count);
+    Ok(())
 }
 
 fn push_operand(cli: &mut Cli, clean_app_mode: bool, argument: &OsStr) -> Result<()> {
@@ -203,6 +254,7 @@ SYNOPSIS
     {program} --clean PATH... [-f]
     {program} --clean-app APP... [-f]
     {program} --clean-unaffiliated [-f]
+    {program} --clean-largest N [--dry-run] [-f]
     {program} --audit [--json] [ROOT]
     {program} --help
     {program} --version
@@ -261,6 +313,23 @@ OPTIONS
         permission/read errors or selected entries with nested mounts abort the
         scan before any deletion; -f does not bypass these checks.
 
+    --clean-largest N
+        Permanently delete up to N largest top-level entries on the current
+        filesystem's trash. A run folder counts as one entry, including all its
+        contents. Also includes loose and hidden entries, regardless of app.
+        N must be a positive integer; --clean-largest=N is also accepted.
+        Rank by allocated disk usage, not apparent size. Count hard links once
+        per entry; shared links/reflinks may reduce the space actually reclaimed.
+        Equal sizes use pathname order. Preserve trash control files and never
+        follow symlinks. Any scan error or nested mount aborts before deletion.
+        List selected paths and sizes, then require 'DELETE N LARGEST' using the
+        actual selected count unless -f is supplied. No extra paths/apps or other
+        cleanup modes are accepted. Scans all contents, retaining only the top N.
+
+    --dry-run
+        With --clean-largest only, show the selection without deleting anything,
+        even with -f. Uses an existing lock read-only and never creates a lock.
+
     --audit [ROOT]
         Read-only application breakdown of the current filesystem's trash, or
         the specified trash root. Shows entry and recursive file/folder counts,
@@ -299,6 +368,8 @@ EXAMPLES
     {program} -f --clean '/trash/(agy)run/payload/one'
     {program} -f --clean-app agy codex
     {program} --clean-unaffiliated
+    {program} --clean-largest 10 --dry-run
+    {program} --clean-largest 10
     {program} --audit
     {program} --audit --json /trash
 
@@ -375,6 +446,8 @@ mod tests {
             "--clean-app",
             "--clean-app=par",
             "--clean-unaffiliated",
+            "--clean-largest",
+            "--clean-largest=10",
         ] {
             assert!(requests_cleanup(&args(&["-f", option])));
             assert!(!requests_cleanup(&args(&["--", option])));
@@ -427,6 +500,84 @@ mod tests {
         let cli = Cli::parse(args(&["--clean-app", "unaffiliated"])).unwrap();
         assert!(!cli.clean_unaffiliated);
         assert_eq!(cli.clean_apps, ["unaffiliated"]);
+    }
+
+    #[test]
+    fn largest_cleanup_accepts_counts_and_optional_preview() {
+        for values in [
+            args(&["--clean-largest", "10"]),
+            args(&["--clean-largest=10"]),
+        ] {
+            let cli = Cli::parse(values).unwrap();
+            assert_eq!(cli.clean_largest, Some(10));
+            assert!(cli.is_cleanup());
+            assert!(!cli.dry_run);
+            assert!(cli.operands.is_empty());
+        }
+        let cli = Cli::parse(args(&["--dry-run", "-f", "--clean-largest", "2"])).unwrap();
+        assert_eq!(cli.clean_largest, Some(2));
+        assert!(cli.dry_run && cli.force);
+        let cli = Cli::parse(args(&["--", "--clean-largest", "--dry-run"])).unwrap();
+        assert!(!cli.is_cleanup());
+        assert_eq!(cli.operands, args(&["--clean-largest", "--dry-run"]));
+    }
+
+    #[test]
+    fn largest_cleanup_requires_a_positive_bounded_integer() {
+        for count in [
+            "",
+            "0",
+            "-1",
+            "+1",
+            "1.5",
+            "1e3",
+            " 1",
+            "ten",
+            "184467440737095516160",
+        ] {
+            assert_eq!(
+                Cli::parse(args(&["--clean-largest", count]))
+                    .unwrap_err()
+                    .code,
+                2
+            );
+            assert_eq!(
+                Cli::parse(args(&[&format!("--clean-largest={count}")]))
+                    .unwrap_err()
+                    .code,
+                2
+            );
+        }
+        assert_eq!(Cli::parse(args(&["--clean-largest"])).unwrap_err().code, 2);
+        assert_eq!(
+            Cli::parse(vec![
+                "--clean-largest".into(),
+                OsString::from_vec(vec![0xff])
+            ])
+            .unwrap_err()
+            .code,
+            2
+        );
+    }
+
+    #[test]
+    fn largest_cleanup_rejects_extra_operands_and_conflicting_modes() {
+        for values in [
+            args(&["--clean-largest", "2", "--clean"]),
+            args(&["--clean", "--clean-largest=2"]),
+            args(&["--clean-app=codex", "--clean-largest=2"]),
+            args(&["--clean-largest=2", "--clean-app", "codex"]),
+            args(&["--clean-largest=2", "--clean-unaffiliated"]),
+            args(&["--clean-largest=2", "--clean-largest", "3"]),
+            args(&["--clean-largest", "2", "/trash"]),
+            args(&["/trash", "--clean-largest", "2"]),
+            args(&["--clean-largest", "2", "--", "item"]),
+            args(&["--dry-run"]),
+            args(&["--dry-run", "--clean-unaffiliated"]),
+            args(&["--dry-run", "--clean", "/trash/item"]),
+        ] {
+            assert_eq!(Cli::parse(values).unwrap_err().code, 2);
+        }
     }
 
     #[test]
