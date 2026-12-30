@@ -1,3 +1,5 @@
+mod confirmation;
+
 use std::io::{self, IsTerminal, Write};
 
 use crate::error::{AppError, Result};
@@ -26,12 +28,10 @@ pub fn confirm_cleanup(force: bool, prompt: &str, expected: &str) -> Result<()> 
             "rm: refusing permanent cleanup without a terminal; use --force explicitly",
         ));
     }
-    eprint!("{prompt}");
-    io::stderr().flush().map_err(|error| {
-        AppError::operation(format!("rm: failed to write cleanup confirmation: {error}"))
+    let response = confirmation::read(prompt).map_err(|error| {
+        AppError::operation(format!("rm: failed to read cleanup confirmation: {error}"))
     })?;
-    let response = read_line("rm: failed to read cleanup confirmation")?;
-    if response != expected {
+    if response.as_deref() != Some(expected) {
         return Err(AppError::operation("rm: cleanup confirmation failed"));
     }
     Ok(())
