@@ -93,7 +93,7 @@ pub fn clean_unaffiliated(config: &Config, mounts: &MountTable, force: bool) -> 
         ),
         &expected,
     )?;
-    if !permanent::remove_path_iter(targets.paths(&root.path)) {
+    if !permanent::remove_path_iter(&root.path, targets.paths(&root.path)) {
         return Err(AppError::operation(
             "rm: cannot clean one or more unaffiliated trash entries: deletion failed",
         ));

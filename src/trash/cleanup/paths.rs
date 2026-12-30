@@ -160,7 +160,20 @@ pub fn clean_paths(
         )
     };
     ui::confirm_cleanup(force, &prompt, &expected)?;
-    if !permanent::remove_paths(&targets) {
+    let canonical_root = root_location.expect("validated root was resolved");
+    // A bind mount can appear below an otherwise valid operand, even while
+    // the confirmation prompt is open.
+    let mounts = MountTable::load()?;
+    if let Some(mount) = mounts.nested_mountpoints(&canonical_root).find(|mount| {
+        targets
+            .iter()
+            .any(|target| mount.starts_with(target) || target.starts_with(mount))
+    }) {
+        return Err(AppError::operation(format!(
+            "rm: refusing to clean paths containing a nested mount {mount:?}"
+        )));
+    }
+    if !permanent::clean_paths(&canonical_root, &targets) {
         return Err(AppError::operation(
             "rm: cannot clean one or more trash paths: deletion failed",
         ));

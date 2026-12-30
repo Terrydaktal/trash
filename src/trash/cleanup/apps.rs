@@ -34,6 +34,12 @@ pub fn clean_apps(
         return Ok(());
     };
     let _lock = TrashLock::acquire(&root.path, LockMode::Exclusive)?;
+    let mounts = MountTable::load()?;
+    // --one-file-system cannot detect same-device bind mounts below a run.
+    let mounted_runs = mounts
+        .nested_mountpoints(&root.path)
+        .filter_map(|mount| mount.strip_prefix(&root.path).ok()?.iter().next())
+        .collect::<HashSet<_>>();
 
     let mut matches = super::selection::Selection::default();
     let mut scanner = metadata::MetadataScanner::default();
@@ -69,9 +75,9 @@ pub fn clean_apps(
                 && scanner.matches(&metadata_path, &requested)
         };
         if name_match || metadata_match {
-            if mounts.is_known_mountpoint(&path) {
+            if mounted_runs.contains(name.as_os_str()) {
                 return Err(AppError::operation(format!(
-                    "rm: refusing to clean nested filesystem target '{}'",
+                    "rm: refusing to clean trash run containing a mount '{}'; no entries deleted",
                     path.display()
                 )));
             }
@@ -90,7 +96,7 @@ pub fn clean_apps(
         ),
         &app_list,
     )?;
-    if !permanent::remove_path_iter(matches.paths(&root.path)) {
+    if !permanent::remove_path_iter(&root.path, matches.paths(&root.path)) {
         return Err(AppError::operation(format!(
             "rm: cannot clean trash entries for apps '{app_list}': deletion failed"
         )));

@@ -58,7 +58,7 @@ pub fn clean_largest(
         .into_iter()
         .map(|entry| entry.path)
         .collect::<Vec<_>>();
-    if !permanent::remove_paths(&paths) {
+    if !permanent::remove_path_iter(&root.path, paths) {
         return Err(AppError::operation(
             "rm: cannot clean one or more largest trash entries: deletion failed",
         ));

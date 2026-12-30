@@ -1,4 +1,25 @@
-# Move Performance
+# Move and Cleanup Performance
+
+## Native Cleanup Tuning
+
+The baseline for this comparison was the first shared fsx-core deletion engine,
+not GNU rm. Both versions ran as release builds in a private mount namespace
+on NVMe-backed ext4, using fresh, warm-cache, zero-byte files. The timed
+interval covered `trash --clean --force` from launch to exit. Each run checked
+that only the lock remained. These are not durable-write or HDD timings.
+
+| Layout | Before | After | Rounds per build |
+| --- | ---: | ---: | ---: |
+| 32,768 files under one directory | 124.6 ms | 79.2 ms | 5 |
+| 1,024 directories of 100 files, normal scheduling | 63.7 ms | 74.0 ms | 10 |
+| Same tree, both builds restricted to the same eight cores | 68.5 ms | 63.4 ms | 10 |
+
+Medians for branching trees varied with scheduling. The repeatable gain was
+for otherwise serial, wide directories. A separate 8,192-file unlink test
+favoured two workers over one, four, eight, and io_uring batches of 32, 128
+or 256. Sampling serial and parallel throughput at runtime added overhead.
+The engine instead uses a fixed split above a size threshold, only when
+the storage budget and current scheduler permit. Rotational media stay serial.
 
 ## Optimisations
 

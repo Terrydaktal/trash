@@ -1,4 +1,4 @@
-use std::ffi::OsStr;
+use std::collections::HashSet;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 
@@ -10,6 +10,7 @@ use crate::ui;
 
 use super::super::locking::{LockMode, TrashLock};
 use super::super::root;
+use super::selection::Selection;
 
 pub fn clean_all(config: &Config, mounts: &MountTable, force: bool) -> Result<()> {
     let cwd = std::env::current_dir().map_err(|_| {
@@ -32,49 +33,44 @@ pub fn clean_all(config: &Config, mounts: &MountTable, force: bool) -> Result<()
         &root_text,
     )?;
 
-    let mut deletion_failed = false;
-    loop {
-        let mut targets = Vec::with_capacity(permanent::DELETE_BATCH_SIZE);
-        let entries = fs::read_dir(&root.path).map_err(|error| {
+    // Snapshot only names so deletion never invalidates the directory iterator.
+    let scan_error = |error| {
+        AppError::operation(format!(
+            "rm: cannot scan trash at '{}': {error}",
+            root.path.display()
+        ))
+    };
+    let mut targets = Selection::default();
+    let mut skipped = false;
+    for entry in fs::read_dir(&root.path).map_err(scan_error)? {
+        let entry = entry.map_err(scan_error)?;
+        let name = entry.file_name();
+        if matches!(name.to_str(), Some(".trash.lock" | ".trash-root")) {
+            continue;
+        }
+        let metadata = entry.metadata().map_err(|error| {
             AppError::operation(format!(
-                "rm: cannot scan trash at '{}': {error}",
-                root.path.display()
+                "rm: cannot inspect '{}': {error}",
+                entry.path().display()
             ))
         })?;
-        for entry in entries {
-            let entry = entry.map_err(|error| {
-                AppError::operation(format!(
-                    "rm: cannot scan trash at '{}': {error}",
-                    root.path.display()
-                ))
-            })?;
-            if matches!(entry.file_name().as_os_str(), value if value == OsStr::new(".trash.lock") || value == OsStr::new(".trash-root"))
-            {
-                continue;
-            }
-            let path = entry.path();
-            let metadata = fs::symlink_metadata(&path).map_err(|error| {
-                AppError::operation(format!("rm: cannot inspect '{}': {error}", path.display()))
-            })?;
-            if metadata.dev() != root.device || mounts.is_known_mountpoint(&path) {
-                deletion_failed = true;
-                continue;
-            }
-            targets.push(path);
-            if targets.len() == permanent::DELETE_BATCH_SIZE {
-                break;
-            }
+        if metadata.dev() != root.device {
+            skipped = true;
+            continue;
         }
-        if targets.is_empty() {
-            break;
-        }
-        if !permanent::remove_paths(&targets) {
-            deletion_failed = true;
-            break;
-        }
+        targets.push(&name);
     }
 
-    if deletion_failed {
+    // Refresh after the prompt and scan. A same-device bind mount can be
+    // anywhere below an entry, invisible to rm --one-file-system.
+    let mounts = MountTable::load()?;
+    let mounted = mounts
+        .nested_mountpoints(&root.path)
+        .filter_map(|mount| mount.strip_prefix(&root.path).ok()?.iter().next())
+        .collect::<HashSet<_>>();
+    let names = targets.names().filter(|name| !mounted.contains(name));
+    let removed = permanent::remove_siblings(&root.path, names, targets.len());
+    if !removed || skipped || !mounted.is_empty() {
         return Err(AppError::operation(format!(
             "rm: cannot clean trash at '{}': deletion failed",
             root.path.display()

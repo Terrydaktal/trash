@@ -40,12 +40,16 @@ impl Selection {
         self.len == 0
     }
 
-    pub fn paths<'a>(&'a self, root: &'a Path) -> impl Iterator<Item = PathBuf> + 'a {
+    pub fn names(&self) -> impl Iterator<Item = &OsStr> {
         self.chunks
             .iter()
             .flat_map(|chunk| chunk.split(|byte| *byte == 0))
             .filter(|name| !name.is_empty())
-            .map(move |name| root.join(OsStr::from_bytes(name)))
+            .map(OsStr::from_bytes)
+    }
+
+    pub fn paths<'a>(&'a self, root: &'a Path) -> impl Iterator<Item = PathBuf> + 'a {
+        self.names().map(move |name| root.join(name))
     }
 }
 

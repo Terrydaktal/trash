@@ -222,6 +222,17 @@ printf '{
 (cd /tmp && "$tool" -f --clean-app par >/dev/null)
 check clean_app_requires_exact_app_name test -e /tmp/trash/'(paru)run'
 
+mounted_run='/tmp/trash/(mountvictim)run/payload/bind'
+mkdir -p "$mounted_run" "$work/app-mount-source"
+printf protected >"$work/app-mount-source/file"
+mount --bind "$work/app-mount-source" "$mounted_run"
+status=0
+(cd /tmp && "$tool" --clean-app mountvictim -f >"$work/app-mount.log" 2>&1) || status=$?
+check clean_app_refuses_nested_bind_mount test "$status" -eq 1
+check clean_app_reports_mount_refusal grep -Fq 'no entries deleted' "$work/app-mount.log"
+check clean_app_preserves_bind_mount_contents test -f "$work/app-mount-source/file"
+umount "$mounted_run"
+
 set +e
 "$tool" >/dev/null 2>&1
 status=$?
@@ -293,19 +304,25 @@ after_count=$(find /tmp/trash -path '*/payload/exception-source' | wc -l)
 check hardcoded_exception_permanently_removes_source test ! -e "$work/exception-source"
 check hardcoded_exception_does_not_create_trash_payload test "$after_count" -eq "$before_count"
 
-mkdir -p "$work/bind-source" /tmp/trash/bind-mount
+mkdir -p "$work/bind-source" /tmp/trash/bind-mount /tmp/trash/deep/payload/mount
 printf protected >"$work/bind-source/protected"
 printf removable >/tmp/trash/safe-sibling
+printf preserved >/tmp/trash/deep/metadata.json
 mount --bind "$work/bind-source" /tmp/trash/bind-mount
+mount --bind "$work/bind-source" /tmp/trash/deep/payload/mount
 set +e
 (cd /tmp && "$tool" -f --clean >/dev/null 2>&1)
 status=$?
 set -e
 check same_device_bind_mount_blocks_full_clean test "$status" -eq 1
 check same_device_bind_mount_contents_survive test -f /tmp/trash/bind-mount/protected
+check full_clean_skips_entire_run_with_nested_bind test -f /tmp/trash/deep/metadata.json
+check full_clean_preserves_deep_bind_source test -f "$work/bind-source/protected"
 check full_clean_removes_safe_sibling_before_reporting_nested_mount test ! -e /tmp/trash/safe-sibling
-umount /tmp/trash/bind-mount
+umount /tmp/trash/bind-mount /tmp/trash/deep/payload/mount
 rmdir /tmp/trash/bind-mount
+(cd /tmp && "$tool" -f --clean)
+check full_clean_removes_run_after_unmount test ! -e /tmp/trash/deep
 
 help_output=$("$tool" --help)
 check help_reports_name_section grep -q '^NAME$' <<<"$help_output"
