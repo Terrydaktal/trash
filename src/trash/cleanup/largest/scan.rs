@@ -1,8 +1,7 @@
 use std::cmp::{Ordering, Reverse};
 use std::collections::{BinaryHeap, HashSet};
-use std::fs::{self, Metadata, ReadDir};
+use std::fs::{self, Metadata};
 use std::io;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use crate::error::{AppError, Result};
@@ -60,17 +59,17 @@ pub fn largest(root: &Path, device: u64, mounts: &MountTable, count: usize) -> R
 fn retain_largest(selected: &mut BinaryHeap<Reverse<Entry>>, entry: Entry, count: usize) {
     if selected.len() < count {
         selected.push(Reverse(entry));
-    } else if let Some(mut smallest) = selected.peek_mut() {
-        if entry > smallest.0 {
-            *smallest = Reverse(entry);
-        }
+    } else if let Some(mut smallest) = selected.peek_mut()
+        && entry > smallest.0
+    {
+        *smallest = Reverse(entry);
     }
 }
 
 #[derive(Default)]
 struct Scratch {
     hardlinks: HashSet<(u64, u64)>,
-    stack: Vec<(PathBuf, ReadDir)>,
+    stack: Vec<(PathBuf, ())>,
 }
 
 impl Scratch {
@@ -96,48 +95,30 @@ fn measure(
     let mut bytes = 0_u64;
     let hardlinks = &mut scratch.hardlinks;
     let stack = &mut scratch.stack;
-    let mut visit = |path: &Path, metadata: Metadata| -> Result<Option<ReadDir>> {
-        if metadata.dev() != device || mounts.is_known_mountpoint(path) {
+    let mut charge = |path: &Path, metadata: &fsx::MetadataSnapshot| -> Result<()> {
+        if metadata.device != Some(device) || mounts.is_known_mountpoint(path) {
             return Err(AppError::operation(format!(
                 "rm: refusing largest-entry cleanup: nested filesystem at {path:?}; no entries deleted"
             )));
         }
-        if metadata.is_dir()
-            || metadata.nlink() <= 1
-            || hardlinks.insert((metadata.dev(), metadata.ino()))
-        {
-            bytes = metadata
-                .blocks()
-                .checked_mul(512)
-                .and_then(|size| bytes.checked_add(size))
+        if metadata.charge_once(hardlinks) {
+            bytes = bytes
+                .checked_add(metadata.allocated_size)
+                .filter(|_| metadata.allocated_size != u64::MAX)
                 .ok_or_else(|| {
                     AppError::operation(format!("rm: disk size overflow at {path:?}"))
                 })?;
         }
-        if metadata.is_dir() {
-            fs::read_dir(path)
-                .map(Some)
-                .map_err(|error| scan_error(path, error))
-        } else {
-            Ok(None)
-        }
+        Ok(())
     };
-    if let Some(entries) = visit(path, metadata)? {
-        stack.push((path.to_owned(), entries));
+    charge(path, &fsx::metadata_snapshot(&metadata))?;
+    if metadata.is_dir() {
+        stack.push((path.to_owned(), ()));
     }
-    // Walk only the current branch. Never open file contents or follow symlinks.
-    while let Some((parent, entries)) = stack.last_mut() {
-        let Some(entry) = entries.next() else {
-            stack.pop();
-            continue;
-        };
-        let entry = entry.map_err(|error| scan_error(parent, error))?;
-        let path = entry.path();
-        let metadata = entry.metadata().map_err(|error| scan_error(&path, error))?;
-        if let Some(entries) = visit(&path, metadata)? {
-            stack.push((path, entries));
-        }
-    }
+    fsx::scan::walk::walk_scoped(stack, |path, _, metadata| -> Result<_> {
+        charge(path, &metadata.map_err(|error| scan_error(path, error))?)?;
+        Ok(Some(()))
+    })?;
     Ok(bytes)
 }
 

@@ -3,7 +3,7 @@ use std::ffi::CStr;
 use std::fs;
 use std::io;
 use std::os::fd::RawFd;
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use crate::error::{AppError, Result};
@@ -84,35 +84,9 @@ pub fn canonical_location_with_metadata(
     fs::canonicalize(path)
 }
 
-fn parse_mountpoint(line: &[u8]) -> Option<PathBuf> {
-    let field = line.split(|byte| *byte == b' ').nth(4)?;
-    Some(PathBuf::from(std::ffi::OsString::from_vec(
-        decode_mount_field(field),
-    )))
-}
-
-fn decode_mount_field(field: &[u8]) -> Vec<u8> {
-    let mut decoded = Vec::with_capacity(field.len());
-    let mut index = 0;
-    while index < field.len() {
-        if field[index] == b'\\'
-            && index + 3 < field.len()
-            && field[index + 1..index + 4]
-                .iter()
-                .all(|byte| matches!(byte, b'0'..=b'7'))
-        {
-            let value = (field[index + 1] - b'0') * 64
-                + (field[index + 2] - b'0') * 8
-                + (field[index + 3] - b'0');
-            decoded.push(value);
-            index += 4;
-        } else {
-            decoded.push(field[index]);
-            index += 1;
-        }
-    }
-    decoded
-}
+#[cfg(test)]
+use fsx::mount::decode_mount_field;
+use fsx::mount::parse_mountpoint;
 
 pub fn rename_noreplace_at(
     source_directory: RawFd,

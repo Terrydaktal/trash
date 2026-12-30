@@ -1,5 +1,6 @@
+use fsx::MetadataSnapshot;
 use std::collections::{BTreeMap, HashSet};
-use std::fs::{self, Metadata, ReadDir};
+use std::fs::{self, Metadata};
 use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -62,7 +63,7 @@ enum Scope {
 }
 
 struct Scanner<'a> {
-    mounts: &'a MountTable,
+    mounts: Option<&'a MountTable>,
     device: u64,
     hardlinks: HashSet<(u64, u64)>,
     warnings: Vec<String>,
@@ -78,7 +79,9 @@ pub fn scan(root: &Path, mounts: &MountTable) -> io::Result<Report> {
     }
     let _lock = read_lock(root)?;
     let mut scanner = Scanner {
-        mounts,
+        // Bind mounts can share st_dev. Only skip exact-path lookups when
+        // the same fresh table proves there are no nested mountpoints.
+        mounts: mounts.nested_mountpoints(root).next().map(|_| mounts),
         device: root_metadata.dev(),
         hardlinks: HashSet::new(),
         warnings: Vec::new(),
@@ -88,7 +91,11 @@ pub fn scan(root: &Path, mounts: &MountTable) -> io::Result<Report> {
     let mut stack = Vec::new();
     groups.insert(None, Counts::default());
     let mut overhead = Counts::default();
-    scanner.measure(&root_metadata, Scope::Scaffold, &mut overhead);
+    scanner.measure(
+        &fsx::metadata_snapshot(&root_metadata),
+        Scope::Scaffold,
+        &mut overhead,
+    );
     for entry in fs::read_dir(root)? {
         let entry = match entry {
             Ok(entry) => entry,
@@ -107,7 +114,7 @@ pub fn scan(root: &Path, mounts: &MountTable) -> io::Result<Report> {
                 continue;
             }
         };
-        if scanner.is_nested_mount(&path, &metadata) {
+        if scanner.is_nested_mount(&path, &fsx::metadata_snapshot(&metadata)) {
             let counts = groups.entry(None).or_default();
             counts.entries += 1;
             counts.skipped_mounts += 1;
@@ -119,7 +126,11 @@ pub fn scan(root: &Path, mounts: &MountTable) -> io::Result<Report> {
                 Some(".trash.lock" | ".trash-root")
             )
         {
-            scanner.measure(&metadata, Scope::Scaffold, &mut overhead);
+            scanner.measure(
+                &fsx::metadata_snapshot(&metadata),
+                Scope::Scaffold,
+                &mut overhead,
+            );
             continue;
         }
         let attribution = if metadata.is_dir() {
@@ -174,101 +185,66 @@ impl Scanner<'_> {
         metadata: Metadata,
         scope: Scope,
         counts: &mut Counts,
-        stack: &mut Vec<(ReadDir, Scope, PathBuf)>,
+        stack: &mut Vec<(PathBuf, Scope)>,
     ) {
         debug_assert!(stack.is_empty());
-        if let Some(entries) = self.visit(&path, &metadata, scope, counts) {
-            stack.push((entries, scope, path));
-        }
-        // Retain only the directory iterators on the current branch, not every path.
-        while let Some((entries, parent_scope, parent_path)) = stack.last_mut() {
-            let Some(entry) = entries.next() else {
-                stack.pop();
-                continue;
-            };
-            let entry = match entry {
-                Ok(entry) => entry,
-                Err(error) => {
-                    self.error(parent_path, &error, counts);
-                    continue;
-                }
-            };
-            let path = entry.path();
-            let metadata = match entry.metadata() {
-                Ok(metadata) => metadata,
-                Err(error) => {
-                    self.error(&path, &error, counts);
-                    continue;
-                }
-            };
-            let scaffold = matches!(parent_scope, Scope::Run)
-                && ((entry.file_name() == "payload" && metadata.is_dir())
-                    || (metadata.is_file()
-                        && matches!(
-                            entry.file_name().to_str(),
-                            Some("metadata.json" | "items.jsonl")
-                        )));
-            let scope = if scaffold {
-                Scope::Scaffold
-            } else {
-                Scope::Content
-            };
-            if let Some(entries) = self.visit(&path, &metadata, scope, counts) {
-                stack.push((entries, scope, path));
-            }
-        }
-    }
-
-    fn visit(
-        &mut self,
-        path: &Path,
-        metadata: &Metadata,
-        scope: Scope,
-        counts: &mut Counts,
-    ) -> Option<ReadDir> {
-        if self.is_nested_mount(path, metadata) {
-            counts.skipped_mounts += 1;
-            return None;
-        }
-        self.measure(metadata, scope, counts);
+        self.measure(&fsx::metadata_snapshot(&metadata), scope, counts);
         if !metadata.is_dir() {
-            return None;
-        }
-        match fs::read_dir(path) {
-            Ok(entries) => Some(entries),
-            Err(error) => {
-                self.error(path, &error, counts);
-                None
-            }
-        }
-    }
-
-    fn is_nested_mount(&self, path: &Path, metadata: &Metadata) -> bool {
-        !metadata.file_type().is_symlink()
-            && (metadata.dev() != self.device || self.mounts.is_known_mountpoint(path))
-    }
-
-    fn measure(&mut self, metadata: &Metadata, scope: Scope, counts: &mut Counts) {
-        if matches!(scope, Scope::Content) {
-            if metadata.is_file() {
-                counts.files += 1;
-            } else if metadata.is_dir() {
-                counts.folders += 1;
-            } else if metadata.file_type().is_symlink() {
-                counts.symlinks += 1;
-            } else {
-                counts.other += 1;
-            }
-        }
-        // Count every directory entry, but charge multiply-linked data only once.
-        if !metadata.is_dir()
-            && metadata.nlink() > 1
-            && !self.hardlinks.insert((metadata.dev(), metadata.ino()))
-        {
             return;
         }
-        counts.apparent_bytes += metadata.len();
-        counts.disk_bytes += metadata.blocks() * 512;
+        stack.push((path, scope));
+        let Ok(()) = fsx::scan::walk::walk_scoped::<_, std::convert::Infallible>(
+            stack,
+            |path, parent, result| {
+                let metadata = match result {
+                    Ok(m) => m,
+                    Err(e) => {
+                        self.error(path, &e, counts);
+                        return Ok(None);
+                    }
+                };
+                if self.is_nested_mount(path, &metadata) {
+                    counts.skipped_mounts += 1;
+                    return Ok(None);
+                }
+                let scaffold = matches!(parent, Scope::Run)
+                    && match path.file_name().and_then(|name| name.to_str()) {
+                        Some("payload") => metadata.kind.is_dir(),
+                        Some("metadata.json" | "items.jsonl") => metadata.kind.is_file(),
+                        _ => false,
+                    };
+                let scope = if scaffold {
+                    Scope::Scaffold
+                } else {
+                    Scope::Content
+                };
+                self.measure(&metadata, scope, counts);
+                Ok(Some(scope))
+            },
+        );
+    }
+
+    fn is_nested_mount(&self, path: &Path, metadata: &MetadataSnapshot) -> bool {
+        metadata.kind != fsx::EntryKind::Symlink
+            && (metadata.device != Some(self.device)
+                || self
+                    .mounts
+                    .is_some_and(|table| table.is_known_mountpoint(path)))
+    }
+
+    fn measure(&mut self, metadata: &MetadataSnapshot, scope: Scope, counts: &mut Counts) {
+        if matches!(scope, Scope::Content) {
+            match metadata.kind {
+                fsx::EntryKind::File => counts.files += 1,
+                fsx::EntryKind::Directory => counts.folders += 1,
+                fsx::EntryKind::Symlink => counts.symlinks += 1,
+                fsx::EntryKind::Other => counts.other += 1,
+            }
+        }
+        if metadata.charge_once(&mut self.hardlinks) {
+            counts.apparent_bytes += metadata.logical_size;
+            counts.disk_bytes += metadata.allocated_size;
+        }
     }
 
     fn error(&mut self, path: &Path, error: &io::Error, counts: &mut Counts) {
