@@ -79,9 +79,10 @@ is retained only as a behavioral reference.
 
 Requirements:
 
-- Rust 1.85 or newer
+- Rust 1.88 or newer. Cargo fetches the pinned fsx-core revision with `delete` and `scan`.
+- Linux with `openat2` support for native cleanup
 - Linux or Android
-- GNU `/bin/rm` for deliberate permanent cleanup and exception bypasses
+- GNU `/bin/rm` for permission retries, abandoned runs and exception bypasses
 
 ```bash
 cargo build --release
@@ -299,9 +300,27 @@ order:
 
 Cleanup receives the current working directory plus either no operands, exact trash
 paths, or exact app names. It validates the relevant root, acquires an exclusive
-lock, obtains typed confirmation unless `--force` is present, and invokes
-`/bin/rm --one-file-system -rf --` in bounded batches. Cleanup never substitutes a
-database for the files stored under trash.
+lock, obtains typed confirmation unless `--force` is present, and sends bounded
+batches to the shared native deletion engine. Whole-root `--clean` scans the
+direct entries once after confirmation. Independent subtrees can be deleted
+in parallel, even inside a single run. The worker limit is one on rotational
+storage, four on SSD or unknown storage, and eight on NVMe.
+An entry containing a mount is left intact, safe siblings are removed,
+and the command reports failure. Cleanup never substitutes a database for the
+files stored under trash.
+
+If deletion leaves read-only directories behind, `--clean` (with or without
+paths) can retry once without elevated privileges. It adds only owner write
+permission to nonempty directories you own within the selected trees. It does
+not change regular files, follow symlinks, cross mounts, or modify parents
+outside the selection. If the retry fails, it tries to restore the original
+permissions on surviving directories. Items already deleted cannot be restored.
+
+For rootless container layers, the retry can use a user namespace when a
+remaining directory belongs to your first subordinate UID range. This needs
+`getsubids`, util-linux `unshare`, working UID/GID mapping helpers and enabled
+user namespaces. It does not take ownership of the files or run as host root.
+Missing mappings or unavailable helpers leave unresolved failures visible.
 
 ## Inputs and Outputs
 

@@ -1,3 +1,5 @@
+mod recovery;
+
 use fsx::delete::{Directory, worker_budget};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -26,7 +28,7 @@ pub fn remove_siblings<'a>(
     };
     remove_siblings_with(root, names, count, workers, |paths| {
         remove_paths_with(paths, |batch| {
-            native(root, &anchor, batch, budget / workers)
+            native(root, &anchor, batch, budget / workers, true)
         })
     })
 }
@@ -93,7 +95,7 @@ pub fn clean_paths(root: &Path, paths: &[PathBuf]) -> bool {
     // Exact operands can overlap. Never schedule them against one another.
     let mut ok = true;
     for path in paths {
-        ok &= native(root, &anchor, std::slice::from_ref(path), budget);
+        ok &= native(root, &anchor, std::slice::from_ref(path), budget, true);
     }
     ok
 }
@@ -103,7 +105,7 @@ pub fn remove_path_iter(root: &Path, paths: impl IntoIterator<Item = PathBuf>) -
         return false;
     };
     let budget = worker_budget(root);
-    remove_path_iter_with(paths, |batch| native(root, &anchor, batch, budget))
+    remove_path_iter_with(paths, |batch| native(root, &anchor, batch, budget, false))
 }
 
 fn native(
@@ -111,6 +113,7 @@ fn native(
     anchor: &Directory,
     batch: &[PathBuf],
     budget: usize,
+    recover: bool,
 ) -> bool {
     let Ok(relative) = batch
         .iter()
@@ -122,6 +125,13 @@ fn native(
     match anchor.remove_disjoint(relative, budget) {
         Ok(()) => true,
         Err(error) => {
+            if recover && error.kind() == std::io::ErrorKind::PermissionDenied {
+                match recovery::retry(root, batch) {
+                    Ok(Some(success)) => return success,
+                    Ok(None) => {}
+                    Err(e) => eprintln!("rm: permission recovery failed: {e}"),
+                }
+            }
             eprintln!("rm: cannot remove entries under {root:?}: {error}");
             false
         }

@@ -93,6 +93,74 @@ check report_permission_failure_marks_partial_totals jq -e '.complete == false a
 check report_permission_failure_preserves_hidden_file test -f /tmp/trash/unreadable/hidden-file
 
 cd /tmp
+user_clean() {
+	setpriv --reuid=1000 --regid=1000 --clear-groups "$tool" --clean -f "$@" 2>/tmp/recovery.err
+}
+
+# Use a separate trusted trash root so the existing permission fixtures survive.
+mkdir -m 0700 /tmp/recovery
+: >/tmp/recovery/.trash-root
+chmod 0600 /tmp/recovery/.trash-root
+chown -R 1000:1000 /tmp/recovery
+export TRASH_SUBDIR=recovery
+mkdir -p /tmp/outside /tmp/recovery/run/payload/overlay
+printf untouched >/tmp/outside/file
+chown -R 1000:1000 /tmp/outside
+chmod 0444 /tmp/outside/file
+chmod 0555 /tmp/outside
+for i in {1..155}; do
+	diff="/tmp/recovery/run/payload/overlay/$i/diff"
+	mkdir -p "$diff/usr"
+	ln -s /tmp/outside "$diff/link"
+	ln /tmp/outside/file "$diff/hardlink"
+	chmod 0555 "$diff"
+done
+chown -Rh 1000:1000 /tmp/recovery/run
+printf ordinary >/tmp/recovery/ordinary
+status=0
+(ulimit -n 48 && user_clean) || status=$?
+check clean_recovers_owned_readonly_layers test "$status" -eq 0
+check clean_recovered_without_stale_errors test ! -s /tmp/recovery.err
+check clean_removes_repaired_run test ! -e /tmp/recovery/run
+check clean_removes_ordinary_sibling test ! -e /tmp/recovery/ordinary
+check clean_preserves_outside_directory_mode test "$(stat -c %a /tmp/outside)" = 555
+check clean_preserves_hardlink_mode test "$(stat -c %a /tmp/outside/file)" = 444
+check clean_keeps_root_marker test -f /tmp/recovery/.trash-root
+
+mkdir -p /tmp/recovery/selected/nested /tmp/recovery/other
+printf data >/tmp/recovery/selected/nested/file
+printf data >/tmp/recovery/other/file
+chown -R 1000:1000 /tmp/recovery/selected /tmp/recovery/other
+chmod 0555 /tmp/recovery/selected{,/nested} /tmp/recovery/other
+check clean_path_repairs_nested_dirs user_clean /tmp/recovery/selected
+check clean_path_removes_only_selection test ! -e /tmp/recovery/selected
+check clean_path_leaves_sibling_unchanged test "$(stat -c %a /tmp/recovery/other)" = 555
+
+mkdir -p /tmp/recovery/mounted/nested
+mount --bind /tmp/outside /tmp/recovery/mounted/nested
+status=0
+user_clean /tmp/recovery/mounted || status=$?
+check clean_path_refuses_nested_bind test "$status" -eq 1
+check clean_path_does_not_chmod_bind_source test "$(stat -c %a /tmp/outside)" = 555
+check clean_path_preserves_bind_source test -f /tmp/outside/file
+umount /tmp/recovery/mounted/nested
+
+mkdir -p /tmp/recovery/partial/foreign
+printf protected >/tmp/recovery/partial/foreign/file
+printf removable >/tmp/recovery/partial/file
+chown 1000:1000 /tmp/recovery/partial
+chmod 0555 /tmp/recovery/partial{,/foreign}
+status=0
+user_clean || status=$?
+check clean_unresolved_permissions_fail test "$status" -eq 1
+check clean_unresolved_permissions_reported test -s /tmp/recovery.err
+check clean_partial_recovers_other_entries test ! -e /tmp/recovery/other
+check clean_partial_retry_ran test ! -e /tmp/recovery/partial/file
+check clean_partial_restores_owner_mode test "$(stat -c %a /tmp/recovery/partial)" = 555
+check clean_never_repairs_foreign_mode test "$(stat -c %a /tmp/recovery/partial/foreign)" = 555
+check clean_foreign_file_preserved test -f /tmp/recovery/partial/foreign/file
+unset TRASH_SUBDIR
+
 set +e
 setpriv --reuid=1000 --regid=1000 --clear-groups "$tool" --clean-unaffiliated -f >/tmp/unaffiliated-permission.out 2>/tmp/unaffiliated-permission.err
 status=$?
@@ -148,6 +216,18 @@ status=$?
 set -e
 check largest_permanent_deletion_failure_returns_nonzero test "$status" -eq 1
 check largest_permanent_deletion_failure_preserves_protected_file test -f /tmp/trash/deletion-denied/file
+
+mkdir -p '/tmp/trash/(count-only)run/payload'
+printf protected >'/tmp/trash/(count-only)run/payload/secret'
+chown 1000:1000 '/tmp/trash/(count-only)run'
+chmod 0700 '/tmp/trash/(count-only)run/payload'
+set +e
+printf 'WRONG\n' | setpriv --reuid=1000 --regid=1000 --clear-groups timeout 15s script -qefc "cd /tmp && '$tool' --clean-app count-only" /dev/null >/tmp/app-confirmation.log 2>&1
+status=$?
+set -e
+check app_confirmation_does_not_need_payload_access grep -Fq "WARNING: type 'count-only' to permanently delete 1 trash run(s): " /tmp/app-confirmation.log
+check app_wrong_confirmation_fails test "$status" -eq 1
+check app_wrong_confirmation_keeps_data test -f '/tmp/trash/(count-only)run/payload/secret'
 
 printf 'OWNERSHIP_RESULT pass=%s fail=%s\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

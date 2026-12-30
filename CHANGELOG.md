@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Cleanup now uses the shared fsx-core deletion engine. Independent branches
+  of a single large run can be removed in parallel on solid-state storage.
+  Normal trash moves still use rename. Cargo fetches a pinned fsx-core revision.
+
+- `--clean` now retries read-only directories owned by the caller and uses a
+  rootless user namespace for delegated container IDs. Exact-path cleanup
+  also rejects nested bind mounts.
+- Whole-root `--clean` takes one compact snapshot and reuses deletion buffers
+  across up to eight workers. It skips entire entries containing nested mounts,
+  including same-device bind mounts, while still cleaning safe siblings.
+- App cleanup checks mountinfo to refuse matching runs that contain nested mounts,
+  including same-device bind mounts, without walking their contents.
 - Native moves now reuse payload directory descriptors and use a shared cwd anchor
   for simple relative operands, retaining no-follow inspection, live cwd resolution,
   mount/trash-root guards, collision protection and post-move source verification.

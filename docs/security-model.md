@@ -34,7 +34,8 @@ that cleanup before any deletion; they are not treated as missing attribution.
 7. Unsupported options exit with status 2 instead of reaching `/bin/rm`.
 8. Process exception and `--clean-app` matching use complete application names.
 9. Cleanup and active moves cannot overlap because their locks conflict.
-10. Permanent cleanup passes `--one-file-system` to `/bin/rm`.
+10. Native cleanup refuses mount crossings using `openat2` with `NO_XDEV`.
+    Permission retries refresh mount checks and pass `--one-file-system` to `/bin/rm`.
 11. Unaffiliated cleanup validates its full selection before deletion, including
     nested same-device bind mounts, and requires counted typed confirmation unless
     `--force` is explicitly supplied.
@@ -48,8 +49,8 @@ Only two paths deliberately execute `/bin/rm`:
 
 - An exact process exception receives normal removal arguments unchanged. Explicit
   cleanup options never use this bypass.
-- A validated cleanup operation receives only selected trash paths and fixed safety
-  options.
+- Permission recovery and abandoned-run cleanup receive only selected trash
+  paths and fixed safety options. Ordinary cleanup uses native operations.
 
 The small `permanent.rs` module centralizes cleanup invocation. Exception execution is
 visible in `lib.rs` because it replaces the current process.

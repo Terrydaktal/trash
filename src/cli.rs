@@ -332,15 +332,19 @@ OPTIONS
 
     --preserve-root, --preserve-root=all, --one-file-system
         Accepted compatibility safety options. Mountpoint protections always
-        remain active, and cleanup passes --one-file-system to /bin/rm.
+        remain active. Native cleanup refuses to cross mount boundaries.
 
     --clean [PATH...]
         Permanently empty the current filesystem's trash, or delete exact paths
-        from one trusted trash root.
+        from one trusted trash root. On failure, retry once for read-only
+        directories you own or rootless container IDs delegated to you.
+        The latter uses a user namespace, not host root.
 
     --clean-app APP...
         Permanently delete direct run folders whose name or metadata process
         chain exactly matches any APP. Names are checked before metadata is read.
+        Confirmation shows the number of matching runs. Matching runs containing
+        a nested mount are refused, including when --force is supplied.
 
     --clean-unaffiliated
         Permanently delete unaffiliated top-level entries and their contents from
@@ -439,11 +443,12 @@ PATHS
         Environment variable selecting one safe trash directory name.
 
 SECURITY NOTES
-    Cleanup is the only normal mode that permanently deletes data and explicitly
-    invokes /bin/rm. Cleanup refuses roots, control files, paths outside a trusted
-    root, symlinked-parent escapes, and nested filesystem targets. Direct attempts
-    to trash a mountpoint or an item already inside trash are refused. Trash roots
-    must be real, same-filesystem, safely permissioned, and correctly owned.
+    Cleanup permanently deletes data using native filesystem operations.
+    Permission retries may use /bin/rm. Cleanup refuses roots, control files,
+    paths outside a trusted root, symlinked-parent escapes, and nested filesystem
+    targets. Direct attempts to trash a mountpoint or an item already inside
+    trash are refused. Trash roots must be real, same-filesystem, safely
+    permissioned, and correctly owned.
     TRASH_EXCEPTIONS adds exact process names; netmgr always bypasses trash.
 
 EXIT STATUS
