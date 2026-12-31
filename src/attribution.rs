@@ -25,16 +25,10 @@ pub struct MetadataReader {
 
 impl MetadataReader {
     pub fn inspect(&mut self, path: &Path, mounts: &MountTable) -> Attribution {
-        let prefix = application_prefix(path);
-        let metadata = if matches!(prefix, Some("codex" | "agy")) {
-            None
-        } else {
-            self.entry_metadata(path, mounts).ok().flatten()
-        };
-        let chain = metadata.as_ref().map(|value| value.invoked_by.as_str());
-        let application = choose_application(prefix, chain).map(str::to_owned);
-        let managed = (prefix.is_some()
-            || metadata.is_some()
+        let application = self
+            .application(path, mounts)
+            .unwrap_or_else(|_| application_prefix(path).map(str::to_owned));
+        let managed = (application.is_some()
             || path
                 .join("items.jsonl")
                 .symlink_metadata()
@@ -49,6 +43,17 @@ impl MetadataReader {
         }
     }
 
+    pub fn application(&mut self, path: &Path, mounts: &MountTable) -> io::Result<Option<String>> {
+        let prefix = application_prefix(path);
+        let metadata = if matches!(prefix, Some("codex" | "agy")) {
+            None
+        } else {
+            self.entry_metadata(path, mounts)?
+        };
+        let chain = metadata.as_ref().map(|value| value.invoked_by.as_str());
+        Ok(choose_application(prefix, chain).map(str::to_owned))
+    }
+
     pub fn is_unaffiliated(&mut self, path: &Path, mounts: &MountTable) -> io::Result<bool> {
         // Any usable prefix establishes affiliation, regardless of a preferred agent.
         if application_prefix(path).is_some() {
@@ -61,9 +66,10 @@ impl MetadataReader {
 }
 
 fn application_prefix(path: &Path) -> Option<&str> {
-    path.file_name()
-        .and_then(|name| name.to_str())
-        .and_then(name_application)
+    use std::os::unix::ffi::OsStrExt;
+    let name = path.file_name()?.as_bytes();
+    let end = name.iter().position(|&byte| byte == b')')?;
+    name_application(std::str::from_utf8(&name[..=end]).ok()?)
 }
 
 impl MetadataReader {

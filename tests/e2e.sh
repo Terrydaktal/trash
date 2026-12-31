@@ -17,6 +17,7 @@ for dependency in unshare mount jq flock script setpriv newuidmap newgidmap; do
 	fi
 done
 
+unshare --map-auto --setuid 0 --setgid 0 -nm bash "$repo_dir/tests/e2e/users.sh" "$tool"
 unshare -Urnm "$repo_dir/tests/e2e/namespace.sh" "$tool"
 unshare -Urnm bash "$repo_dir/tests/e2e/fast_move.sh" "$tool"
 unshare -Urnm "$repo_dir/tests/e2e/unaffiliated.sh" "$tool"

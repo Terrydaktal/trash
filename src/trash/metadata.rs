@@ -1,13 +1,13 @@
 use std::borrow::Cow;
 use std::env;
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, File, OpenOptions};
-use std::io::{BufReader, BufWriter, Cursor, Read, Write};
+use std::fs::{self, OpenOptions};
+use std::io::{BufWriter, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use crate::error::{AppError, Result};
 
@@ -86,51 +86,6 @@ impl<'a> ManifestItem<'a> {
     }
 }
 
-#[derive(Debug, Deserialize)]
-struct ScannedMetadata {
-    invoked_by: String,
-}
-
-#[derive(Default)]
-pub struct MetadataScanner {
-    bytes: Vec<u8>,
-}
-
-impl MetadataScanner {
-    pub fn matches(
-        &mut self,
-        path: &Path,
-        applications: &std::collections::HashSet<String>,
-    ) -> bool {
-        const SMALL_FILE_LIMIT: u64 = 64 * 1024;
-        let Ok(mut file) = File::open(path) else {
-            return false;
-        };
-        self.bytes.clear();
-        if (&mut file)
-            .take(SMALL_FILE_LIMIT + 1)
-            .read_to_end(&mut self.bytes)
-            .is_err()
-        {
-            return false;
-        }
-        let metadata = if self.bytes.len() as u64 <= SMALL_FILE_LIMIT {
-            serde_json::from_slice::<ScannedMetadata>(&self.bytes)
-        } else {
-            // Large legacy metadata remains unlimited; include the already-read prefix.
-            let reader = BufReader::new(Cursor::new(&self.bytes).chain(file));
-            serde_json::from_reader::<_, ScannedMetadata>(reader)
-        };
-        let Ok(metadata) = metadata else {
-            return false;
-        };
-        metadata
-            .invoked_by
-            .split(" <- ")
-            .any(|name| applications.contains(name))
-    }
-}
-
 pub fn random_suffix() -> Result<String> {
     const ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
     let mut random = [0_u8; 8];
@@ -182,7 +137,6 @@ fn shell_escape(value: &OsStr) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
     use std::ffi::OsStr;
     use std::fs;
     use std::fs::OpenOptions;
@@ -190,12 +144,7 @@ mod tests {
     use std::os::unix::ffi::OsStrExt;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use super::{ManifestItem, Metadata, MetadataScanner, audit_string};
-
-    fn metadata_matches(path: &std::path::Path, applications: &HashSet<String>) -> bool {
-        MetadataScanner::default().matches(path, applications)
-    }
-
+    use super::{ManifestItem, Metadata, audit_string};
     static NEXT_TEST: AtomicUsize = AtomicUsize::new(0);
 
     fn test_dir() -> std::path::PathBuf {
@@ -209,52 +158,50 @@ mod tests {
     }
 
     #[test]
-    fn app_metadata_matching_is_exact() {
+    fn cleanup_assigns_exactly_one_audit_group() {
+        use crate::attribution::MetadataReader;
+        let mounts = crate::platform::MountTable::load().unwrap();
         let dir = test_dir();
-        let path = dir.join("metadata.json");
-        fs::write(&path, r#"{"invoked_by":"bash <- paru <- systemd"}"#).unwrap();
-        assert!(metadata_matches(&path, &HashSet::from(["paru".to_owned()])));
-        assert!(!metadata_matches(&path, &HashSet::from(["par".to_owned()])));
-        fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn malformed_and_blank_metadata_never_match() {
-        let dir = test_dir();
-        let path = dir.join("metadata.json");
-        for contents in [b"".as_slice(), b"not-json", br#"{"invoked_by":42}"#] {
-            fs::write(&path, contents).unwrap();
-            assert!(!metadata_matches(
-                &path,
-                &HashSet::from(["codex".to_owned()])
-            ));
-        }
-        fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn reusable_metadata_scanner_validates_small_and_unlimited_large_files() {
-        let dir = test_dir();
-        let path = dir.join("metadata.json");
-        let applications = HashSet::from(["agy".to_owned()]);
-        let mut scanner = MetadataScanner::default();
-        for padding in [0, 65_500, 65_536, 65_537, 1024 * 1024 + 1] {
-            let json = format!(
-                r#"{{"padding":"{}","invoked_by":"bash <- agy"}}"#,
-                "x".repeat(padding)
+        let run = dir.join(OsStr::from_bytes(b"(paru)raw\xff"));
+        fs::create_dir(&run).unwrap();
+        let path = run.join("metadata.json");
+        let mut scanner = MetadataReader::default();
+        for (chain, expected) in [
+            ("bash <- agy", "agy"),
+            ("other", "paru"),
+            ("agy-other", "paru"),
+            ("", "paru"),
+        ] {
+            fs::write(&path, serde_json::json!({"invoked_by": chain}).to_string()).unwrap();
+            assert_eq!(
+                scanner.application(&run, &mounts).unwrap().as_deref(),
+                Some(expected)
             );
+            assert_eq!(
+                scanner.inspect(&run, &mounts).application.as_deref(),
+                Some(expected)
+            );
+        }
+        for padding in [0, 65_500, 65_536, 65_537, 1024 * 1024 + 1] {
+            let json =
+                serde_json::json!({"padding":"x".repeat(padding), "invoked_by":"bash <- agy"})
+                    .to_string();
             fs::write(&path, &json).unwrap();
-            assert!(scanner.matches(&path, &applications));
-            fs::write(&path, format!("{json} trailing garbage")).unwrap();
-            assert!(!scanner.matches(&path, &applications));
+            let expected = if json.len() <= 1024 * 1024 {
+                "agy"
+            } else {
+                "paru"
+            };
+            assert_eq!(
+                scanner.application(&run, &mounts).unwrap().as_deref(),
+                Some(expected)
+            );
+            fs::write(&path, format!("{json} trailing")).unwrap();
+            assert_eq!(
+                scanner.application(&run, &mounts).unwrap().as_deref(),
+                Some("paru")
+            );
         }
-        for json in ["", "{}", r#"{"invoked_by":"bash <- agy-other"}"#] {
-            fs::write(&path, json).unwrap();
-            assert!(!scanner.matches(&path, &applications));
-        }
-        fs::remove_file(&path).unwrap();
-        assert!(!scanner.matches(&path, &applications));
-        assert!(scanner.bytes.capacity() <= 256 * 1024);
         fs::remove_dir_all(dir).unwrap();
     }
 

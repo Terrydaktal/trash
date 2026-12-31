@@ -295,6 +295,9 @@ SYNOPSIS
     {program} --clean-unaffiliated [-f]
     {program} --clean-largest N [--dry-run] [-f]
     {program} --audit [--json] [ROOT]
+    {program} --init-users USER
+    {program} --audit-all [--json]
+    {program} --clean-all [-f]
     {program} --help
     {program} --version
 
@@ -340,9 +343,23 @@ OPTIONS
         directories you own or rootless container IDs delegated to you.
         The latter uses a user namespace, not host root.
 
+    --init-users USER
+        As root, enable private trash for root and a local account on the
+        current filesystem. Migrate an existing flat trash into its owner's
+        directory without copying payloads. Repeat to register another user.
+
+    --clean-all
+        As root, empty every registered private trash on this filesystem.
+        Type the container path (e.g. /trash) to confirm unless forced.
+        Ordinary --clean affects only the effective user's private trash.
+
+    --audit-all
+        As root, report each registered private trash on this filesystem.
+        With --json, return an array of separate reports.
+
     --clean-app APP...
-        Permanently delete direct run folders whose name or metadata process
-        chain exactly matches any APP. Names are checked before metadata is read.
+        Permanently delete run folders assigned to APP by --audit. A run belongs
+        to one application, not to every process in the invocation chain.
         Confirmation shows the number of matching runs. Matching runs containing
         a nested mount are refused, including when --force is supplied.
 
@@ -380,7 +397,7 @@ OPTIONS
         See {program} --audit --help for attribution and counting details.
 
     --json
-        With --audit, emit JSON with exact byte counts and scan warnings.
+        With --audit or --audit-all, emit JSON with byte counts and scan warnings.
         Audit mode cannot be combined with cleanup or rm deletion flags.
 
     --help
@@ -399,7 +416,7 @@ OPERATION
 
     For movement and cleanup:
     1. Normal rm requests from exception-list parents bypass trash through /bin/rm.
-    2. Each target is moved to a private run under MOUNTPOINT/TRASH_SUBDIR.
+    2. Each target is moved to a private run under the selected TRASH_ROOT.
     3. codex or agy is preferred as the run label when present in the chain.
     4. Moves hold shared locks; cleanup holds an exclusive lock.
     5. Invalid or unsupported options fail closed with status 2.
@@ -408,36 +425,37 @@ EXAMPLES
     {program} file.txt dir
     {program} -rf --one-file-system build-cache
     {program} --clean
-    {program} -f --clean '/trash/(agy)run/payload/one'
+    {program} -f --clean '/trash/lewis/(agy)run/payload/one'
     {program} -f --clean-app agy codex
     {program} --clean-unaffiliated
     {program} --clean-largest 10 --dry-run
     {program} --clean-largest 10
     {program} --audit
     {program} --audit --json /trash
+    sudo {program} --init-users lewis
+    sudo {program} --audit-all
 
 FILES
-    MOUNTPOINT/TRASH_SUBDIR/<run>/metadata.json
+    TRASH_ROOT/<run>/metadata.json
         JSON audit record containing command, cwd, and invoked_by fields.
 
-    MOUNTPOINT/TRASH_SUBDIR/<run>/items.jsonl
+    TRASH_ROOT/<run>/items.jsonl
         One JSON object per successfully moved source and destination pair.
 
-    MOUNTPOINT/TRASH_SUBDIR/<run>/payload/
+    TRASH_ROOT/<run>/payload/
         Private directory containing moved files and directories.
 
-    MOUNTPOINT/TRASH_SUBDIR/.trash.lock
+    TRASH_ROOT/.trash.lock
         Advisory lock coordinating moves and permanent cleanup.
 
     MOUNTPOINT/TRASH_SUBDIR/.trash-root
         Private marker required when TRASH_SUBDIR is not "trash".
 
 PATHS
-    /trash
-        Trash root for the / mountpoint.
-
-    MOUNTPOINT/trash
-        Default trash root for other mountpoints.
+    TRASH_ROOT
+        MOUNTPOINT/trash/USER on initialized filesystems, e.g. /trash/lewis
+        or /trash/root. Uninitialized filesystems retain MOUNTPOINT/trash.
+        Only put loose items inside your private directory, not its parent.
 
     TRASH_SUBDIR
         Environment variable selecting one safe trash directory name.

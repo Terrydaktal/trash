@@ -16,6 +16,14 @@ root-owned trash root. Custom roots additionally require a regular, private
 `.trash-root` marker. Android emulated-storage permission checks retain their platform
 exception.
 
+On an initialized Linux filesystem only the root-owned container can register
+accounts. Its private children must be real directories with mode 0700 and the
+registered numeric owner. The container itself is never a run or cleanup
+target. A directory occupying the legacy lock path blocks old cleanup clients.
+All-user operations validate the registry and every account before dispatch,
+then run ordinary audit or cleanup separately as each owner. They do not grant
+root access to a user's writable metadata or lock during cleanup.
+
 The root remains raw filesystem storage. Manually adding or deleting run directories
 does not corrupt an index because there is no database. Malformed or blank metadata
 cannot trigger an app match; a valid exact `(app)` folder prefix can still match.

@@ -30,12 +30,14 @@ impl Run {
     ) -> Result<Self> {
         let root = root::ensure(config, mountpoint)?;
         let lock = TrashLock::acquire(&root.path, LockMode::Shared)?;
-        let canonical_root = fs::canonicalize(&root.path).map_err(|error| {
-            AppError::operation(format!(
-                "rm: cannot resolve trash root '{}': {error}",
-                root.path.display()
-            ))
-        })?;
+        // Protect the entire container, including other users and the registry.
+        let canonical_root =
+            fs::canonicalize(root::root_path(config, mountpoint)).map_err(|error| {
+                AppError::operation(format!(
+                    "rm: cannot resolve trash root '{}': {error}",
+                    root.path.display()
+                ))
+            })?;
         let run_dir = create_unique_run_dir(&root.path, run_name)?;
         let payload_dir = run_dir.join("payload");
         let setup = (|| {

@@ -4,6 +4,7 @@ use std::io;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+use super::users;
 use crate::config::Config;
 use crate::error::{AppError, Result};
 
@@ -36,8 +37,16 @@ pub fn root_path(config: &Config, mountpoint: &Path) -> PathBuf {
     }
 }
 
+pub fn audit_path(config: &Config, mountpoint: &Path) -> Result<PathBuf> {
+    let base = root_path(config, mountpoint);
+    Ok(users::personal(config, mountpoint, &base)?.unwrap_or(base))
+}
+
 pub fn ensure(config: &Config, mountpoint: &Path) -> Result<TrustedRoot> {
     let path = root_path(config, mountpoint);
+    if let Some(private) = users::personal(config, mountpoint, &path)? {
+        return validate(config, mountpoint, &private);
+    }
     let mut created = false;
     match fs::symlink_metadata(&path) {
         Ok(_) => {}
@@ -76,7 +85,7 @@ pub fn ensure(config: &Config, mountpoint: &Path) -> Result<TrustedRoot> {
 }
 
 pub fn existing(config: &Config, mountpoint: &Path) -> Result<Option<TrustedRoot>> {
-    let path = root_path(config, mountpoint);
+    let path = audit_path(config, mountpoint)?;
     match fs::symlink_metadata(&path) {
         Ok(_) => validate(config, mountpoint, &path).map(Some),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),

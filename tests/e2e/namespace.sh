@@ -210,9 +210,9 @@ printf outside >"$work/$app/payload"
 (cd /tmp && "$tool" --clean-app "$app" "$app2" "$app3" -f >/dev/null)
 check clean_app_does_not_delete_cwd test -d "$work/$app"
 check clean_app_deletes_name_match test ! -e /tmp/trash/'(auditvictim)run'
-check clean_app_deletes_metadata_match test ! -e /tmp/trash/'(other)run'
+check clean_app_keeps_different_audit_group test -e /tmp/trash/'(other)run'
 check clean_apps_delete_second_name_match test ! -e /tmp/trash/'(secondvictim)run'
-check clean_apps_delete_third_metadata_match test ! -e /tmp/trash/'(third-other)run'
+check clean_apps_keep_non_owner_ancestor test -e /tmp/trash/'(third-other)run'
 
 mkdir -p /tmp/trash/'(paru)run'/payload
 printf '{

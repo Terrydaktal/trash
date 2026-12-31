@@ -45,7 +45,7 @@ pub fn largest(root: &Path, device: u64, mounts: &MountTable, count: usize) -> R
         }
         let path = entry.path();
         let metadata = entry.metadata().map_err(|error| scan_error(&path, error))?;
-        let disk_bytes = measure(&path, metadata, device, mounts, &mut scratch)?;
+        let disk_bytes = measure(&path, metadata, device, &mut scratch)?;
         retain_largest(&mut selected, Entry { disk_bytes, path }, count);
     }
     let mut selected = selected
@@ -84,19 +84,13 @@ impl Scratch {
     }
 }
 
-fn measure(
-    path: &Path,
-    metadata: Metadata,
-    device: u64,
-    mounts: &MountTable,
-    scratch: &mut Scratch,
-) -> Result<u64> {
+fn measure(path: &Path, metadata: Metadata, device: u64, scratch: &mut Scratch) -> Result<u64> {
     scratch.reset();
     let mut bytes = 0_u64;
     let hardlinks = &mut scratch.hardlinks;
     let stack = &mut scratch.stack;
     let mut charge = |path: &Path, metadata: &fsx::MetadataSnapshot| -> Result<()> {
-        if metadata.device != Some(device) || mounts.is_known_mountpoint(path) {
+        if metadata.device != Some(device) {
             return Err(AppError::operation(format!(
                 "rm: refusing largest-entry cleanup: nested filesystem at {path:?}; no entries deleted"
             )));
@@ -147,14 +141,13 @@ mod tests {
         fs::hard_link(a.join("file"), a.join("duplicate")).unwrap();
         fs::hard_link(a.join("file"), b.join("file")).unwrap();
         let file_bytes = fs::metadata(a.join("file")).unwrap().blocks() * 512;
-        let mounts = crate::platform::MountTable::load().unwrap();
         let mut scratch = Scratch::default();
         for path in [&a, &b, &a] {
             let metadata = fs::symlink_metadata(path).unwrap();
             let expected = metadata.blocks() * 512 + file_bytes;
             let device = metadata.dev();
             assert_eq!(
-                measure(path, metadata, device, &mounts, &mut scratch).unwrap(),
+                measure(path, metadata, device, &mut scratch).unwrap(),
                 expected
             );
             assert!(scratch.stack.is_empty());

@@ -1,7 +1,6 @@
 use std::collections::HashSet;
-use std::ffi::OsStr;
 use std::fs;
-use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 
 use crate::config::Config;
 use crate::error::{AppError, Result};
@@ -10,8 +9,8 @@ use crate::platform::MountTable;
 use crate::ui;
 
 use super::super::locking::{LockMode, TrashLock};
-use super::super::metadata;
 use super::super::root;
+use crate::attribution::MetadataReader;
 
 pub fn clean_apps(
     config: &Config,
@@ -42,7 +41,8 @@ pub fn clean_apps(
         .collect::<HashSet<_>>();
 
     let mut matches = super::selection::Selection::default();
-    let mut scanner = metadata::MetadataScanner::default();
+    let mut scanner = MetadataReader::default();
+    let mut identities = Vec::new();
     let entries = fs::read_dir(&root.path).map_err(|error| {
         AppError::operation(format!(
             "rm: cannot clean trash entries for apps '{app_list}': scan failed: {error}"
@@ -64,23 +64,23 @@ pub fn clean_apps(
         }
         let path = entry.path();
         let name = entry.file_name();
-        let name_match = name_matches(&name, &requested);
-        let metadata_match = if name_match {
-            false
-        } else {
-            let metadata_path = path.join("metadata.json");
-            fs::symlink_metadata(&metadata_path)
-                .map(|value| value.is_file() && !value.file_type().is_symlink())
-                .unwrap_or(false)
-                && scanner.matches(&metadata_path, &requested)
+        let Some(app) = scanner
+            .application(&path, &mounts)
+            .map_err(|e| AppError::operation(format!("rm: cannot attribute {path:?}: {e}")))?
+        else {
+            continue;
         };
-        if name_match || metadata_match {
+        if requested.contains(&app) {
             if mounted_runs.contains(name.as_os_str()) {
                 return Err(AppError::operation(format!(
                     "rm: refusing to clean trash run containing a mount '{}'; no entries deleted",
                     path.display()
                 )));
             }
+            let meta = entry
+                .metadata()
+                .map_err(|e| AppError::operation(e.to_string()))?;
+            identities.push((meta.dev(), meta.ino(), app));
             matches.push(&name);
         }
     }
@@ -96,39 +96,24 @@ pub fn clean_apps(
         ),
         &app_list,
     )?;
+    let mounts = MountTable::load()?;
+    for (path, (dev, ino, app)) in matches.paths(&root.path).zip(identities) {
+        if mounts.is_known_mountpoint(&path)
+            || mounts.nested_mountpoints(&path).next().is_some()
+            || !path
+                .symlink_metadata()
+                .is_ok_and(|m| m.is_dir() && m.dev() == dev && m.ino() == ino)
+            || !matches!(scanner.application(&path, &mounts), Ok(Some(current)) if current==app)
+        {
+            return Err(AppError::operation(format!(
+                "rm: selection changed at {path:?}; no entries deleted"
+            )));
+        }
+    }
     if !permanent::remove_path_iter(&root.path, matches.paths(&root.path)) {
         return Err(AppError::operation(format!(
             "rm: cannot clean trash entries for apps '{app_list}': deletion failed"
         )));
     }
     Ok(())
-}
-
-fn name_matches(name: &OsStr, requested: &HashSet<String>) -> bool {
-    let Some(rest) = name.as_bytes().strip_prefix(b"(") else {
-        return false;
-    };
-    let Some(end) = rest.iter().position(|byte| *byte == b')') else {
-        return false;
-    };
-    std::str::from_utf8(&rest[..end]).is_ok_and(|application| requested.contains(application))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::name_matches;
-    use std::collections::HashSet;
-    use std::ffi::OsStr;
-    use std::os::unix::ffi::OsStrExt;
-
-    #[test]
-    fn application_prefix_lookup_is_exact_and_ignores_suffix_encoding() {
-        let requested = HashSet::from(["par".to_owned(), "agy".to_owned(), "unknown".to_owned()]);
-        for name in [b"(par)run".as_slice(), b"(agy)\xff", b"(unknown)run"] {
-            assert!(name_matches(OsStr::from_bytes(name), &requested));
-        }
-        for name in [b"(paru)run".as_slice(), b"(par", b"(\xff)run", b"par"] {
-            assert!(!name_matches(OsStr::from_bytes(name), &requested));
-        }
-    }
 }

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Added opt-in per-user trash via `--init-users USER`, with separate root and
+  user directories, locks and root-only `--audit-all` / `--clean-all` commands.
+
 - Cleanup now uses the shared fsx-core deletion engine. Independent branches
   of a single large run can be removed in parallel on solid-state storage.
   Normal trash moves still use rename. Cargo fetches a pinned fsx-core revision.

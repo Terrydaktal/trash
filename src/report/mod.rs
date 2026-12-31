@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use crate::config::Config;
 use crate::error::{AppError, Result};
 use crate::platform::MountTable;
-use crate::trash::root_path;
+use crate::trash::audit_path;
 use crate::ui::human_bytes;
 
 pub(crate) fn execute(arguments: impl Iterator<Item = OsString>) -> Result<u8> {
@@ -47,7 +47,7 @@ pub(crate) fn execute(arguments: impl Iterator<Item = OsString>) -> Result<u8> {
         None => {
             let cwd = std::env::current_dir().map_err(report_error)?;
             let mountpoint = mounts.mountpoint_for(&cwd).map_err(report_error)?;
-            root_path(&Config::from_env()?, &mountpoint)
+            audit_path(&Config::from_env()?, &mountpoint)?
         }
     };
     let path = std::fs::canonicalize(&path).map_err(|error| {
@@ -56,6 +56,27 @@ pub(crate) fn execute(arguments: impl Iterator<Item = OsString>) -> Result<u8> {
             path.display()
         ))
     })?;
+    // An explicit container has the same meaning as the default. Explicit
+    // paths to ordinary report fixtures still work independently of config.
+    let path = if path.ends_with("trash")
+        && path
+            .parent()
+            .is_some_and(|parent| mounts.is_known_mountpoint(parent))
+        && path
+            .join(".trash-users")
+            .try_exists()
+            .map_err(report_error)?
+    {
+        let config = Config::from_env()?;
+        if config.trash_subdir != "trash" {
+            return Err(AppError::operation(
+                "trash --audit: unset TRASH_SUBDIR to audit a managed container",
+            ));
+        }
+        audit_path(&config, path.parent().expect("mountpoint checked"))?
+    } else {
+        path
+    };
     if io::stderr().is_terminal() {
         eprintln!(
             "Scanning {} (recursive file and folder counts)...",
@@ -158,6 +179,7 @@ NAME
 
 SYNOPSIS
     trash --audit [--json] [--] [ROOT]
+    trash --audit-all [--json]
 
 DESCRIPTION
     Read a trash root and report application totals, including unaffiliated items.
@@ -166,6 +188,8 @@ DESCRIPTION
 
 OPTIONS
     --audit         Select read-only reporting; cannot combine with deletion flags.
+    --audit-all     Root only: report each registered user on this filesystem.
+                    JSON output is an array of individual reports.
     --json          Emit JSON with byte counts, totals, and scan warnings.
     -h, --help      Show this help.
     -V, --version   Show the version.
@@ -204,7 +228,8 @@ FILES
 
 PATHS
     TRASH_SUBDIR changes the default trash directory name, as in trash.
-    An explicit ROOT overrides default placement. Descendant symlinks are not
+    A managed container selects the caller's private root. Other explicit paths
+    override default placement. Descendant symlinks are not
     followed; nested mounts, including same-device bind mounts, are skipped.
 
 SECURITY NOTES

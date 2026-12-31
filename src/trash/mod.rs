@@ -4,8 +4,9 @@ mod metadata;
 mod move_item;
 mod root;
 pub(crate) use locking::read_lock;
-pub(crate) use root::root_path;
+pub(crate) use root::audit_path;
 mod run;
+pub(crate) mod users;
 
 use std::ffi::OsString;
 

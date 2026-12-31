@@ -354,7 +354,9 @@ fn try_move_checked_with(
     source_exists: impl Fn() -> bool,
 ) -> Result<bool> {
     match rename(source, destination) {
-        Ok(()) => return Ok(!source_exists()),
+        // A successful no-replace rename consumes exactly the original name.
+        // A later lookup could see a brand new entry and cause an unsafe retry.
+        Ok(()) => return Ok(true),
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Ok(false),
         Err(error)
             if matches!(
@@ -362,15 +364,10 @@ fn try_move_checked_with(
                 Some(libc::ENOSYS | libc::EINVAL | libc::EOPNOTSUPP)
             ) =>
         {
-            if path_exists(destination) {
-                return Ok(false);
-            }
-            match fs::rename(source, destination) {
-                Ok(()) => return Ok(!source_exists()),
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Ok(false),
-                Err(error) if error.raw_os_error() != Some(libc::EXDEV) => return Ok(false),
-                Err(_) => {}
-            }
+            return Err(AppError::operation(format!(
+                "rm: filesystem does not support safe no-replace rename of '{}': {error}",
+                source.display()
+            )));
         }
         Err(error) if error.raw_os_error() == Some(libc::EXDEV) => {}
         Err(_) => return Ok(false),
@@ -459,46 +456,33 @@ mod tests {
     }
 
     #[test]
-    fn reported_rename_success_still_requires_source_absence() {
-        let mut checked = false;
-        let result = try_move_checked_with(
-            std::path::Path::new("source"),
-            std::path::Path::new("destination"),
-            |_, _| Ok(()),
-            || true,
-        )
-        .unwrap();
-        assert!(!result);
-        let check = std::cell::Cell::new(false);
+    fn successful_rename_never_retries_a_recreated_source() {
         assert!(
             try_move_checked_with(
                 std::path::Path::new("source"),
                 std::path::Path::new("destination"),
                 |_, _| Ok(()),
-                || {
-                    check.set(true);
-                    false
-                }
+                || panic!("source must not be probed again"),
             )
             .unwrap()
         );
-        checked |= check.get();
-        assert!(checked);
     }
 
     #[test]
-    fn unsupported_renameat2_falls_back_to_standard_rename() {
+    fn unsupported_renameat2_never_overwrites() {
         let dir = test_dir();
         let source = dir.join("source");
         let destination = dir.join("destination");
         fs::write(&source, b"data").unwrap();
+        fs::write(&destination, b"old").unwrap();
         assert!(
             try_move_with(&source, &destination, |_, _| {
                 Err(io::Error::from_raw_os_error(libc::ENOSYS))
             })
-            .unwrap()
+            .is_err()
         );
-        assert_eq!(fs::read(&destination).unwrap(), b"data");
+        assert_eq!(fs::read(source).unwrap(), b"data");
+        assert_eq!(fs::read(destination).unwrap(), b"old");
         fs::remove_dir_all(dir).unwrap();
     }
 

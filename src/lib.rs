@@ -46,6 +46,9 @@ fn run_inner() -> Result<u8, AppError> {
     }
 
     let config = Config::from_env()?;
+    if let Some(result) = trash::users::dispatch(&config, &original) {
+        return result;
+    }
     let chain = if cli::requests_cleanup(&original) {
         ProcessChain::default()
     } else {

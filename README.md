@@ -126,13 +126,45 @@ Both integrations redirect interactive `rm`. They also route the exact
 `sudo rm ...` form to `sudo /home/lewis/.local/bin/trash ...`; the root-owned trash
 validation still applies.
 
+## Private Trash
+
+On Linux, run `sudo trash --init-users lewis` once from the filesystem you
+want to configure. Replace `lewis` with a non-root local account. The mountpoint
+must be root-owned and not group/other writable. Stop older Trash clients first.
+Setup refuses busy locks, nested mounts and unexpected owners. It moves an
+existing flat trash as a directory into its owner's slot, preserving its lock,
+hidden entries and payload ownership. Old manifest destinations are historical:
+insert the owner's directory after `/trash/` to locate those payloads.
+If provisioning is interrupted, rerun the same `--init-users` command. A
+root-owned `.trash-pending` record blocks normal operations until setup verifies
+the original directory and finishes publication. Do not move staging directories
+or remove that record by hand.
+
+```text
+/trash/             root:root    0755
+|-- .trash-users    root-owned account registry
+|-- .trash.lock/    guard against older clients
+|-- lewis/          lewis:lewis  0700
+`-- root/           root:root    0700
+```
+
+Each account has a separate lock and its own runs. Ordinary moves, audits
+and cleanup use the effective UID, not the owner of the source. In particular,
+`sudo trash --clean` only empties root's trash. Use `sudo trash --audit-all`
+to review each registered account (an array with `--json`) or
+`sudo trash --clean-all` for one confirmation covering all of them. Type
+only the displayed container path (e.g. `/trash`) to confirm.
+Each runs with that account's permissions; a failure can leave partial results.
+Repeat setup to add a user. Other disks, custom roots and Android retain their
+existing layouts. Place loose items inside your own directory.
+
 ## Usage
 
 ```bash
 rm file.txt directory
 rm -rf --one-file-system build-cache
 trash --clean
-trash -f --clean '/trash/(agy)run/payload/file.txt'
+trash -f --clean '/trash/lewis/(agy)run/payload/file.txt'
 trash -f --clean-app agy codex
 trash --clean-unaffiliated
 trash --clean-largest 10 --dry-run
@@ -171,10 +203,12 @@ Audit mode is selected before process-exception handling and never invokes
 Attribution prefers an exact `(codex)`/`(agy)` prefix, then an exact `codex`/`agy`
 member of `metadata.json`'s `invoked_by` chain, then the recorded `(APP)` prefix,
 then the nearest usable chain member. This corrects older `(bash)` labels when the
-chain records an agent. Each entry belongs to one group, so groups do not overlap.
+chain records an agent. Each entry belongs to one group, so groups do not overlap. `--clean-app`
+uses this same attribution for run folders, then rechecks each selected identity,
+application and mount before removing any runs.
 Missing, malformed, unreadable, or oversized metadata falls back to the prefix or
 `unaffiliated`. Ordinary checkpoint `manifest.json` files are never used for
-attribution. A plain `mv folder /trash/` therefore appears as unaffiliated unless
+attribution. A plain move into your private trash therefore appears as unaffiliated unless
 the folder already carries an application prefix or usable trash metadata.
 
 `Size` sums apparent sizes; `Disk` sums allocated blocks. Hard-linked data is charged
@@ -331,7 +365,7 @@ Outputs are exit status and diagnostics plus one run directory per touched
 mountpoint:
 
 ```text
-MOUNTPOINT/trash/
+MOUNTPOINT/trash/USER/   # omit USER/ on a flat filesystem
 |-- .trash.lock
 `-- (app)name-2026-08-31_12-00-00-pid-1234.A1b2C3d4/
     |-- metadata.json

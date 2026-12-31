@@ -1,6 +1,6 @@
 use std::fs::{self, File, OpenOptions};
 use std::io;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
 use fs2::FileExt;
@@ -45,7 +45,7 @@ impl TrashLock {
             .append(true)
             .create(true)
             .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
             .open(&path)
             .map_err(|_| {
                 AppError::operation(format!("rm: cannot open trash lock '{}'", path.display()))
@@ -64,7 +64,28 @@ impl TrashLock {
                 path.display()
             ))
         })?;
+        // An administrator may have migrated the whole directory while we
+        // waited on the legacy lock. Never use that lock at the new parent.
+        if verify_lock(&file, &path).is_err() {
+            return Err(AppError::operation(
+                "rm: trash lock changed; retry the operation",
+            ));
+        }
         Ok(Self { _file: file })
+    }
+}
+
+fn verify_lock(file: &File, path: &Path) -> io::Result<()> {
+    let held = file.metadata()?;
+    let current = fs::symlink_metadata(path)?;
+    if current.is_file()
+        && current.dev() == held.dev()
+        && current.ino() == held.ino()
+        && held.nlink() == 1
+    {
+        Ok(())
+    } else {
+        Err(io::Error::other("trash lock changed; retry the operation"))
     }
 }
 
@@ -85,5 +106,6 @@ pub fn read_lock(root: &Path) -> io::Result<Option<File>> {
         ));
     }
     FileExt::lock_shared(&file)?;
+    verify_lock(&file, &root.join(".trash.lock"))?;
     Ok(Some(file))
 }
