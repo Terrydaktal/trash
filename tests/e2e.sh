@@ -21,9 +21,16 @@ done
 # the test account database, not the caller's potentially private home.
 unset SHELL
 
-unshare --map-auto --setuid 0 --setgid 0 -nm bash "$repo_dir/tests/e2e/users.sh" "$tool"
+# Mapped UIDs cannot traverse a runner's private checkout. Open just the
+# script and binary as the caller, without widening checkout permissions.
+run_mapped() {
+	unshare --map-auto --setuid 0 --setgid 0 -nm bash /proc/self/fd/8 /proc/self/fd/9 \
+		8<"$repo_dir/tests/e2e/$1.sh" 9<"$tool"
+}
+
+run_mapped users
 unshare -Urnm "$repo_dir/tests/e2e/namespace.sh" "$tool"
 unshare -Urnm bash "$repo_dir/tests/e2e/fast_move.sh" "$tool"
 unshare -Urnm "$repo_dir/tests/e2e/unaffiliated.sh" "$tool"
 unshare -Urnm "$repo_dir/tests/e2e/largest.sh" "$tool"
-unshare --map-auto --setuid 0 --setgid 0 -nm "$repo_dir/tests/e2e/ownership.sh" "$tool"
+run_mapped ownership
