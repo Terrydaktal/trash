@@ -1,33 +1,19 @@
-use std::collections::HashSet;
 use std::ffi::CStr;
 use std::fs;
 use std::io;
 use std::os::fd::RawFd;
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use crate::error::{AppError, Result};
 
 #[derive(Debug)]
-pub struct MountTable {
-    mountpoints: Vec<PathBuf>,
-    mountpoint_set: HashSet<PathBuf>,
-}
+pub struct MountTable(fsx::mount::MountTable);
 
 impl MountTable {
     pub fn load() -> Result<Self> {
-        let mountinfo = fs::read("/proc/self/mountinfo").map_err(|error| {
+        // Destructive operations must never reuse discovery snapshots.
+        fsx::mount::MountTable::fresh().map(Self).map_err(|error| {
             AppError::operation(format!("rm: cannot read /proc/self/mountinfo: {error}"))
-        })?;
-        let mut mountpoints = mountinfo
-            .split(|byte| *byte == b'\n')
-            .filter_map(parse_mountpoint)
-            .collect::<Vec<_>>();
-        mountpoints.sort_by_key(|path| path.as_os_str().as_bytes().len());
-        let mountpoint_set = mountpoints.iter().cloned().collect();
-        Ok(Self {
-            mountpoints,
-            mountpoint_set,
         })
     }
 
@@ -42,23 +28,16 @@ impl MountTable {
     }
 
     pub fn mountpoint_ref_for_location(&self, location: &Path) -> io::Result<&Path> {
-        self.mountpoints
-            .iter()
-            .rev()
-            .find(|mountpoint| location == *mountpoint || location.starts_with(mountpoint))
-            .map(PathBuf::as_path)
+        self.0
+            .containing(location)
+            .map(|record| record.info.mount_point.as_path())
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no containing mountpoint"))
     }
-
     pub fn is_known_mountpoint(&self, absolute_path: &Path) -> bool {
-        self.mountpoint_set.contains(absolute_path)
+        self.0.exact(absolute_path).is_some()
     }
-
     pub fn nested_mountpoints<'a>(&'a self, root: &'a Path) -> impl Iterator<Item = &'a Path> {
-        self.mountpoints
-            .iter()
-            .map(PathBuf::as_path)
-            .filter(move |path| *path != root && path.starts_with(root))
+        self.0.nested(root)
     }
 }
 
@@ -86,6 +65,7 @@ pub fn canonical_location_with_metadata(
 
 #[cfg(test)]
 use fsx::mount::decode_mount_field;
+#[cfg(test)]
 use fsx::mount::parse_mountpoint;
 
 pub fn rename_noreplace_at(
@@ -148,19 +128,16 @@ mod tests {
 
     #[test]
     fn nested_mounts_include_bind_mounts_but_not_sibling_prefixes() {
-        let mountpoints = [
-            "/",
-            "/trash",
-            "/trash/item/bind",
-            "/trash/file",
-            "/trash-other/bind",
-        ]
-        .map(PathBuf::from)
-        .to_vec();
-        let mounts = MountTable {
-            mountpoint_set: mountpoints.iter().cloned().collect(),
-            mountpoints,
-        };
+        let mounts = MountTable(
+            fsx::mount::MountTable::parse(
+                b"1 1 0:1 / / rw - ext4 dev rw
+2 1 0:2 / /trash rw - ext4 dev rw
+3 2 0:2 /item /trash/item/bind rw - ext4 dev rw
+4 2 0:2 /file /trash/file rw - ext4 dev rw
+5 1 0:2 / /trash-other/bind rw - ext4 dev rw",
+            )
+            .unwrap(),
+        );
         let root = PathBuf::from("/trash");
         let nested = mounts.nested_mountpoints(&root).collect::<Vec<_>>();
         assert_eq!(
