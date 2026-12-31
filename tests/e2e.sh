@@ -17,6 +17,10 @@ for dependency in unshare mount jq flock script setpriv newuidmap newgidmap; do
 	fi
 done
 
+# script(1) runs confirmations as namespace users. Their shells come from
+# the test account database, not the caller's potentially private home.
+unset SHELL
+
 unshare --map-auto --setuid 0 --setgid 0 -nm bash "$repo_dir/tests/e2e/users.sh" "$tool"
 unshare -Urnm "$repo_dir/tests/e2e/namespace.sh" "$tool"
 unshare -Urnm bash "$repo_dir/tests/e2e/fast_move.sh" "$tool"
