@@ -206,8 +206,11 @@ then the nearest usable chain member. This corrects older `(bash)` labels when t
 chain records an agent. Each entry belongs to one group, so groups do not overlap. `--clean-app`
 uses this same attribution for run folders, then rechecks each selected identity,
 application and mount before removing any runs.
-Missing, malformed, unreadable, or oversized metadata falls back to the prefix or
-`unaffiliated`. Ordinary checkpoint `manifest.json` files are never used for
+Missing, malformed or oversized metadata falls back to the prefix or
+`unaffiliated`. Audit can also fall back when metadata is unreadable.
+If `--clean-app` cannot read a record needed to determine ownership, it stops
+before deleting any runs. It does not need to read the payload to count matches.
+Ordinary checkpoint `manifest.json` files are never used for
 attribution. A plain move into your private trash therefore appears as unaffiliated unless
 the folder already carries an application prefix or usable trash metadata.
 
@@ -403,8 +406,9 @@ The end-to-end suite requires `unshare`, subordinate UID/GID mappings, `mount`,
 `flock`, `script`, `setpriv`, `jq`, and GNU file utilities. It mounts temporary
 filesystems inside private user/mount namespaces and does not modify the host
 `/trash` directory. The scale suite checks name-based cleanup at 100,000 and 500,000
-entries, metadata-based cleanup at 100,000 entries, and whole-root cleanup at 100,000
-entries. `TRASH_SCALE_MAX_MS` changes its default 60-second per-cleanup ceiling.
+entries, metadata-based cleanup of 100,000 entries while preserving a run owned
+by another app, and whole-root cleanup at 100,000 entries. `TRASH_SCALE_MAX_MS`
+changes its default 60-second per-cleanup ceiling.
 
 ## Security
 

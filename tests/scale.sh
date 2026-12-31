@@ -67,20 +67,25 @@ run_scale_case() {
 run_metadata_scale_case() {
     local count="$1"
     local app="metascale$count"
+    local control="/tmp/trash/(other)metadata-control"
     local before after start end elapsed_ms
 
     mkdir -p -m 0700 /tmp/trash
+    # Unlabelled runs use their nearest recorded application. An explicit
+    # different prefix must win even with the identical process chain.
+    mkdir "$control"
+    printf '{"invoked_by":"%s <- bash <- systemd"}\n' "$app" >"$control/metadata.json"
     seq 1 "$count" | xargs -P "$jobs" -n 1000 bash -c '
         app="$1"
         shift
         paths=()
         for index; do
-            paths+=("/tmp/trash/(other)metadata-$index")
+            paths+=("/tmp/trash/metadata-$index")
         done
         mkdir -- "${paths[@]}"
         for index; do
-            run="/tmp/trash/(other)metadata-$index"
-            printf "{\"invoked_by\":\"bash <- %s <- systemd\"}\n" "$app" >"$run/metadata.json"
+            run="/tmp/trash/metadata-$index"
+            printf "{\"invoked_by\":\"%s <- bash <- systemd\"}\n" "$app" >"$run/metadata.json"
         done
     ' bash "$app"
 
@@ -91,10 +96,11 @@ run_metadata_scale_case() {
     after=$(find /tmp/trash -mindepth 1 -maxdepth 1 -type d | wc -l)
     elapsed_ms=$(((end - start) / 1000000))
 
-    if [ "$before" -ne "$count" ] || [ "$after" -ne 0 ]; then
+    if [ "$before" -ne "$((count + 1))" ] || [ "$after" -ne 1 ] || [ ! -f "$control/metadata.json" ]; then
         printf 'FAIL metadata_scale_%s_count before=%s after=%s\n' "$count" "$before" "$after" >&2
         return 1
     fi
+    mv -T -- "$control" /tmp/metadata-control-verified
     if [ "$elapsed_ms" -gt "$max_cleanup_ms" ]; then
         printf 'FAIL metadata_scale_%s_time elapsed_ms=%s limit_ms=%s\n' "$count" "$elapsed_ms" "$max_cleanup_ms" >&2
         return 1

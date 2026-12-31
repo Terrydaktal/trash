@@ -221,6 +221,15 @@ mkdir -p '/tmp/trash/(count-only)run/payload'
 printf protected >'/tmp/trash/(count-only)run/payload/secret'
 chown 1000:1000 '/tmp/trash/(count-only)run'
 chmod 0700 '/tmp/trash/(count-only)run/payload'
+# Unlike --clean-unaffiliated, --clean-app must resolve the exact owner.
+# Keep the previous unreadable metadata fixture for the refusal check only.
+status=0
+setpriv --reuid=1000 --regid=1000 --clear-groups "$tool" --clean-app count-only -f 2>/tmp/app-owner.err || status=$?
+check app_unreadable_metadata_fails_closed test "$status" -eq 1
+check app_unreadable_metadata_identified grep -Fq '(paru)attribution-denied' /tmp/app-owner.err
+check app_unreadable_metadata_preserves_selection test -f '/tmp/trash/(count-only)run/payload/secret'
+mv -T -- '/tmp/trash/(paru)attribution-denied' /tmp/checked-attribution
+
 set +e
 printf 'WRONG\n' | setpriv --reuid=1000 --regid=1000 --clear-groups timeout 15s script -qefc "cd /tmp && '$tool' --clean-app count-only" /dev/null >/tmp/app-confirmation.log 2>&1
 status=$?
