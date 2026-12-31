@@ -1,5 +1,9 @@
 #!/bin/bash
 set -euo pipefail
+# Read the release identity before the namespace hides any checkout in /tmp.
+repo_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
+epoch=$(<"$repo_dir/APP-VERSION")
+commits=$(git -C "$repo_dir" rev-list --count HEAD)
 mount -t tmpfs tmpfs /tmp
 
 tool="$1"
@@ -328,7 +332,10 @@ help_output=$("$tool" --help)
 check help_reports_name_section grep -q '^NAME$' <<<"$help_output"
 check help_reports_security_section grep -q '^SECURITY NOTES$' <<<"$help_output"
 version_output=$("$tool" --version)
-check version_reports_current_release test "$version_output" = "trash 0.4.0"
+check version_reports_current_release test "${version_output%-*}" = "trash $epoch.$commits"
+check version_reports_build_counter grep -Eq '^(0|[1-9][0-9]*)$' <<<"${version_output##*-}"
+check version_short_matches test "$("$tool" -V)" = "$version_output"
+check version_audit_matches test "$("$tool" --audit --version)" = "$version_output"
 
 printf verbose >"$work/verbose-source"
 verbose_output=$("$tool" -v "$work/verbose-source")
