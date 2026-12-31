@@ -1,7 +1,11 @@
 #!/bin/bash
 set -euo pipefail
 mount -t tmpfs tmpfs /tmp
-mount -t tmpfs tmpfs /trash
+# Cover an existing host trash root, but never require or create one.
+if [[ -e /trash || -L /trash ]]; then
+	[[ -d /trash && ! -L /trash ]] || exit 1
+	mount -t tmpfs tmpfs /trash
+fi
 
 tool="$1"
 work=/tmp/trash-fast-move
@@ -15,7 +19,6 @@ cleanup() {
 		kill "$pid" 2>/dev/null || true
 		wait "$pid" 2>/dev/null || true
 	fi
-	/bin/rm -rf -- "$work" /tmp/trash
 }
 trap cleanup EXIT
 
@@ -65,7 +68,8 @@ check fast_relative_directory_keeps_contents test "$(find /tmp/trash -path '*/pa
 manifest=$(find /tmp/trash -name items.jsonl -print -quit)
 check fast_manifest_keeps_original_dot_prefix jq -se 'any(.[]; .source == "./.hidden") and any(.[]; .source == "./broken")' "$manifest"
 check fast_manifest_records_every_move test "$(wc -l <"$manifest")" -eq 6
-/bin/rm -rf -- /tmp/trash
+# Keep each completed case separate until the private tmpfs goes away.
+mv -T -- /tmp/trash "$work/simple-result"
 
 mkdir "$work/bind"
 printf external >"$work/external"
@@ -90,7 +94,7 @@ check fast_shared_handles_do_not_exhaust_fds test "$(find "$work/low-fd" -type f
 check fast_low_fd_payload_has_every_file test "$(find /tmp/trash -path '*/payload/item-*' -type f | wc -l)" -eq 512
 manifest=$(find /tmp/trash -name items.jsonl -print -quit)
 check fast_low_fd_manifest_has_every_record test "$(wc -l <"$manifest")" -eq 512
-/bin/rm -rf -- /tmp/trash
+mv -T -- /tmp/trash "$work/low-fd-result"
 
 for scenario in renamed moved-inside; do
 	base="$work/$scenario"
@@ -130,7 +134,7 @@ for scenario in renamed moved-inside; do
 		check fast_cwd_moved_inside_trash_keeps_original_data test "$(cat "$renamed/second")" = original-second
 		check fast_cwd_moved_inside_trash_has_no_second_manifest_record test "$(find /tmp/trash -name items.jsonl -exec cat {} + | wc -l)" -eq 1
 	fi
-	/bin/rm -rf -- /tmp/trash
+	mv -T -- /tmp/trash "$work/$scenario-result"
 done
 
 mkdir -p "$work/trailing/tree" "$work/mixed/a" "$work/mixed/b"
